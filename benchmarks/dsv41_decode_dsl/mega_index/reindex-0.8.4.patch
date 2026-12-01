@@ -1,0 +1,22 @@
+--- a/mega_reindex/reindex_tail.py
++++ b/mega_reindex/reindex_tail.py
+@@ -840 +840 @@
+-                tie_ureg = rr.vstore_unalign_begin(ties)
++                tie_ureg = rr.vsqueeze_and_storeunalign_init(ties)
+@@ -851,5 +851,2 @@
+-                    squeezed = rr.vsqueeze_and_storeunalign_init(
+-                        pos, mask=rr.veq(k, threshold, mask=m16)
+-                    )
+-                    rr.vstore_unalign(ties, 0, squeezed, tie_ureg)
+-                rr.vstore_unalign_post(ties, 0, tie_ureg)
++                    rr.vsqueeze_and_storeunalign(ties, 0, pos, tie_ureg, mask=rr.veq(k, threshold, mask=m16))
++                rr.vsqueeze_and_storeunalign_finalize(ties, 0, tie_ureg)
+@@ -889 +886 @@
+-                ureg = rr.vstore_unalign_begin(indices)
++                ureg = rr.vsqueeze_and_storeunalign_init(indices)
+@@ -907,3 +904,2 @@
+-                    squeezed = rr.vsqueeze_and_storeunalign_init(pos, mask=take)
+-                    rr.vstore_unalign(indices, 0, squeezed, ureg)
+-                rr.vstore_unalign_post(indices, 0, ureg)
++                    rr.vsqueeze_and_storeunalign(indices, 0, pos, ureg, mask=take)
++                rr.vsqueeze_and_storeunalign_finalize(indices, 0, ureg)

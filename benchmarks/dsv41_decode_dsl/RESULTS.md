@@ -1,5 +1,7 @@
 # DSV4.1 decode 在 A5 上的设备侧耗时
 
+全部 12 个算子、13 个用例的设备耗时与精度边界见[全量对照表](ALL_OPERATORS.md)。
+
 2026 年 12 月 1 日，五项单卡对照中有四项在同一次设备分配下完成 A/B。输出投影与 HC post 融合时，PyPTO-lib 用时 146.90 µs，DSL 样例加独立 HC post 用时 209.36 µs。C2A Compressor 加 cache 发布时，DSL 用时 18.04 µs，PyPTO-lib 用时 50.05 µs。C1A reuse 的 DSL 主核两次返回 507014，无法计算该项的性能差。
 
 ## 配置与输入

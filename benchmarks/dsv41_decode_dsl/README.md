@@ -1,5 +1,7 @@
 # DSV4.1 decode 子图在 A5 上的 PyPTO 与 CANNBotDSL 对照
 
+全部 12 个算子、13 个用例的设备耗时与精度边界见[全量对照表](ALL_OPERATORS.md)。
+
 第一轮比较三个融合子图和两个单任务对照。A 运行 PyPTO-lib 的生产子图，由 Simpler HBG 调度。B 运行 CANNBotDSL 样例，两个需要补齐输出的融合子图另接一个 DSL 核。汇总表、校验结论及两次超时记录见[实测结果](RESULTS.md)。
 
 | 用例参数 | 输入规模 | 两侧校验的边界 |

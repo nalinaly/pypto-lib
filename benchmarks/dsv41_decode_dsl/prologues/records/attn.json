@@ -1,0 +1,319 @@
+{
+  "case": "attn",
+  "job": "task_20261201_173215_288176823868",
+  "device": 5,
+  "B": 48,
+  "S": 6,
+  "T": 288,
+  "kv_cache_len": 262144,
+  "segments": {
+    "A1": {
+      "validation": {
+        "q": {
+          "passed": true,
+          "outside": 0,
+          "elements": 9437184,
+          "max_abs": 0.03125,
+          "mae": 5.167029257791e-07,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "qr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 368640,
+          "max_abs": 0.015625,
+          "mae": 2.2903174112798297e-07,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "window": {
+          "passed": true,
+          "payload_outside": 0,
+          "scale_outside": 0,
+          "unwritten_equal": true,
+          "changed_bytes_vs_golden": 2
+        }
+      },
+      "aicore_wall_ns": [
+        86189,
+        85042,
+        85153,
+        86131,
+        86088
+      ],
+      "readings_us": [
+        86.189,
+        85.042,
+        85.153,
+        86.131,
+        86.088
+      ],
+      "mean_us": 85.7206
+    },
+    "B1": {
+      "validation": {
+        "q": {
+          "passed": false,
+          "outside": 811300,
+          "elements": 9437184,
+          "max_abs": 0.40625,
+          "mae": 0.012684077024459839,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "qr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 368640,
+          "max_abs": 0.0625,
+          "mae": 0.0009785256115719676,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "window": {
+          "passed": false,
+          "payload_outside": 668,
+          "scale_outside": 18,
+          "unwritten_equal": true,
+          "changed_bytes_vs_golden": 5843
+        }
+      },
+      "native_validation": {
+        "q": {
+          "passed": true,
+          "outside": 0,
+          "elements": 9437184
+        },
+        "qr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 368640
+        },
+        "dqr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 11520
+        },
+        "kv_payload": {
+          "passed": true,
+          "outside": 0,
+          "elements": 147456,
+          "atol": 0.001953125,
+          "rtol": 0.125
+        },
+        "kv_scale": {
+          "passed": true,
+          "outside": 0,
+          "elements": 4608,
+          "atol": 0,
+          "rtol": 0.0078125
+        },
+        "unwritten": {
+          "passed": true
+        }
+      },
+      "graph_replays": [
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 75.9700625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 76.5390625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 76.2540625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 76.7650625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 75.7950625
+          }
+        ]
+      ],
+      "readings_us": [
+        75.9700625,
+        76.5390625,
+        76.2540625,
+        76.7650625,
+        75.7950625
+      ],
+      "mean_us": 76.2646625
+    },
+    "B2": {
+      "validation": {
+        "q": {
+          "passed": false,
+          "outside": 811300,
+          "elements": 9437184,
+          "max_abs": 0.40625,
+          "mae": 0.012684077024459839,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "qr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 368640,
+          "max_abs": 0.0625,
+          "mae": 0.0009785256115719676,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "window": {
+          "passed": false,
+          "payload_outside": 668,
+          "scale_outside": 18,
+          "unwritten_equal": true,
+          "changed_bytes_vs_golden": 5843
+        }
+      },
+      "native_validation": {
+        "q": {
+          "passed": true,
+          "outside": 0,
+          "elements": 9437184
+        },
+        "qr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 368640
+        },
+        "dqr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 11520
+        },
+        "kv_payload": {
+          "passed": true,
+          "outside": 0,
+          "elements": 147456,
+          "atol": 0.001953125,
+          "rtol": 0.125
+        },
+        "kv_scale": {
+          "passed": true,
+          "outside": 0,
+          "elements": 4608,
+          "atol": 0,
+          "rtol": 0.0078125
+        },
+        "unwritten": {
+          "passed": true
+        }
+      },
+      "graph_replays": [
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 75.651
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 76.9090625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 75.6620625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 75.8080625
+          }
+        ],
+        [
+          {
+            "kernel": "kernel_BranchBResidentAttnPrologueKernel___call___0",
+            "offset_us": 0.0,
+            "duration_us": 75.5550625
+          }
+        ]
+      ],
+      "readings_us": [
+        75.651,
+        76.9090625,
+        75.6620625,
+        75.8080625,
+        75.5550625
+      ],
+      "mean_us": 75.91705
+    },
+    "A2": {
+      "validation": {
+        "q": {
+          "passed": true,
+          "outside": 0,
+          "elements": 9437184,
+          "max_abs": 0.03125,
+          "mae": 5.167029257791e-07,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "qr": {
+          "passed": true,
+          "outside": 0,
+          "elements": 368640,
+          "max_abs": 0.015625,
+          "mae": 2.2903174112798297e-07,
+          "atol": 0.02,
+          "rtol": 0.02
+        },
+        "window": {
+          "passed": true,
+          "payload_outside": 0,
+          "scale_outside": 0,
+          "unwritten_equal": true,
+          "changed_bytes_vs_golden": 2
+        }
+      },
+      "aicore_wall_ns": [
+        87307,
+        89455,
+        88799,
+        89692,
+        89586
+      ],
+      "readings_us": [
+        87.307,
+        89.455,
+        88.799,
+        89.692,
+        89.586
+      ],
+      "mean_us": 88.9678
+    }
+  },
+  "common_reference_passed": false,
+  "baseline_mean_us": 87.3442,
+  "candidate_mean_us": 76.09085625,
+  "change_pct": -12.883904998843654
+}
