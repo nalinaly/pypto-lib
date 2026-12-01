@@ -1,0 +1,43 @@
+{
+  "compressor": {
+    "total_bytes": 30720,
+    "golden_mismatches": [
+      {
+        "request": 9,
+        "token": 55,
+        "position": 262145,
+        "published_row": 27,
+        "byte": 294,
+        "actual": 28,
+        "expected": 29,
+        "bf16_scale_group": 19,
+        "written_scale": 0.609375,
+        "golden_scale": 0.61328125,
+        "latent_values_differ": 4
+      }
+    ],
+    "republish_mismatches": 0,
+    "job": "task_20261201_164621_121530429665",
+    "device": 2
+  },
+  "mega_mla": [
+    {
+      "job": "task_20261201_163029_63788022028",
+      "device": 2,
+      "entry": "packed",
+      "failure_at": "first device synchronization",
+      "error_code": 507014,
+      "plog_reason": "aicore timeout",
+      "plog_kernel": "kernel_mega_mla_with_seqlens_0"
+    },
+    {
+      "job": "task_20261201_163446_8387751240",
+      "device": 5,
+      "entry": "equal_length",
+      "failure_at": "first device synchronization",
+      "error_code": 507014,
+      "plog_reason": "aicore timeout",
+      "plog_kernel": "kernel_mega_mla_0"
+    }
+  ]
+}

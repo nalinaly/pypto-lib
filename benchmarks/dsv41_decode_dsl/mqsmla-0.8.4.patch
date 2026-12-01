@@ -1,0 +1,46 @@
+--- mixed_quant_sparse_flash_mla.py
++++ mixed_quant_sparse_flash_mla.py
+@@ -665,7 +665,7 @@
+                 invalid_odd = rr.vges(
+                     odd_index_reg, dtypes.int32(valid_tile_kv_rows), mask=mask
+                 )
+-            max_cursor = rr.vstore_unalign_begin(sm_max)
++            max_cursor = rr.vsqueeze_and_storeunalign_init(sm_max)
+             # Explicit int32 loop values select the VF scalar ABI.
+             for query_head_row in cannbotdsl.range(
+                 dtypes.int32(0),
+@@ -696,11 +696,8 @@
+                         sm_max, softmax_state_offset + 2 * query_head_row
+                     )
+                 row_max_reg = rr.vmax(row_max_reg, prior_max_reg, mask=mask)
+-                squeezed = rr.vsqueeze_and_storeunalign_init(
+-                    row_max_reg, mask=two_lanes
+-                )
+                 rr.vsqueeze_and_storeunalign(
+-                    sm_max, softmax_state_offset, squeezed, max_cursor
++                    sm_max, softmax_state_offset, row_max_reg, max_cursor, mask=two_lanes
+                 )
+             rr.vsqueeze_and_storeunalign_finalize(
+                 sm_max, softmax_state_offset, max_cursor
+@@ -719,7 +716,7 @@
+                     rescale_factor_reg,
+                     mask,
+                 )
+-            sum_cursor = rr.vstore_unalign_begin(sm_sum)
++            sum_cursor = rr.vsqueeze_and_storeunalign_init(sm_sum)
+             for query_head_row in cannbotdsl.range(
+                 dtypes.int32(0),
+                 dtypes.int32(self.tile_vec_m),
+@@ -755,11 +752,8 @@
+                     mask=mask,
+                 )
+                 row_sum_reg = rr.vdup(row_sum_reg, mask=mask)
+-                squeezed = rr.vsqueeze_and_storeunalign_init(
+-                    row_sum_reg, mask=two_lanes
+-                )
+                 rr.vsqueeze_and_storeunalign(
+-                    sm_sum, softmax_state_offset, squeezed, sum_cursor
++                    sm_sum, softmax_state_offset, row_sum_reg, sum_cursor, mask=two_lanes
+                 )
+                 p_even_reg = rr.vcast(
+                     exp_even_reg,
