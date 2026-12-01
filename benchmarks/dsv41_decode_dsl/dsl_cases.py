@@ -119,6 +119,8 @@ def run(case, rounds, label, reuse_entry):
         map(str, (compatibility, samples / "mixed_quant_sparse_flash_mla", samples / "mega_mla", samples))
     )
 
+    if case == "engram":
+        sys.path.insert(0, str(samples.parent / "vector" / "engram_gate"))
     device = int(allocation)
     torch.npu.set_device(device)
     if case == "reuse" and reuse_entry == "equal_length":
@@ -186,7 +188,7 @@ def run(case, rounds, label, reuse_entry):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("swa", "dual", "epi", "cmp", "reuse"))
+    parser.add_argument("case", choices=("swa", "dual", "epi", "cmp", "reuse", "engram"))
     parser.add_argument("rounds", type=int)
     parser.add_argument("label")
     parser.add_argument("--reuse-entry", choices=("equal_length", "packed"), default="equal_length")

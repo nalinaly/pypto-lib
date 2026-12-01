@@ -37,3 +37,19 @@
 - **C2A Compressor + 发布。** 计时包含 KV 与 gate 投影、池化、RMSNorm、state 更新，以及有效 latent、RoPE 量化和压缩 cache 写回。DSL 原生 `pr221_decode` 耗时 15.26 µs，发布核 2.76 µs。两侧的有效 latent 及完整 state 均通过数值校验。DSL 发布的 96 行 cache 与参考逐字节一致。PyPTO 发布的 30,720 字节中有 1 字节不同，位于请求 9、绝对位置 262145、scale 组 19。实际 BF16 scale 为 0.609375，参考为 0.61328125。独立复核显示，该行设备 latent 有 4 个 BF16 值与参考不同；用设备 latent 重新执行 CPU RoPE、量化和打包，全部 30,720 字节与设备写回一致。[差异证据](records/diagnostics.json) · [复核代码](diagnose_cmp.py)
 - **两个单任务 attention。** 双方逐元素检查 BF16 输出；全部 9,437,184 个元素均满足 `|actual − ref| ≤ 0.003 + 0.03 × |ref|`。DSL 样例中两处流式压缩存储使用 0.8.4 的寄存器 API 适配，保留目标缓冲、偏移、mask 和归约顺序。[DSL 入口](dsl_cases.py)
 - **C1A reuse 主干。** A 运行模型原有的 Q/KV 投影、窗口发布和双路 attention。9,437,184 个 attention 输出中有 2 个超出 `0.01 + 0.01 × |ref|`，通过 1% 的允许比例。更新窗口行与 golden 有 2 个字节不同，payload 和 scale 均满足各自误差界限，未写区域逐字节一致。设备 2 的 packed 入口和设备 5 的等长入口在首轮设备同步均报告 507014。plog 分别指向 `mega_mla_with_seqlens` 和 `mega_mla` 设备核，记录为 AICore 执行超时；内部阻塞位置待定位。[分段校验](records/segments.json) · [超时摘录](records/diagnostics.json)
+
+## 小批量 mega_mla 和 Engram 残差门补测
+
+| 对象 | B / T | 设备 | A1 µs | B1 µs | B2 µs | A2 µs | PyPTO µs | DSL µs | DSL 耗时变化 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mega_mla，单位方差历史激活 | 1 / 6 | 6 | 55.75 | 54.12 | 54.60 | 55.01 | 55.38 | 54.36 | −1.84% |
+| engram_gate，无图像 mask | 48 / 288 | 5 | 44.38 | 11.65 | 11.66 | 44.34 | 44.36 | 11.66 | −73.73% |
+
+- **mega_mla** 沿用 64 个头、头维 512、每请求 256K 历史，以及窗口 128 加压缩 512 个位置。两侧均从 hidden 开始，到 attention 输出与滑窗写回结束。四段各 5 次；全部 196,608 个结果通过原阈值，DSL 最大绝对误差为 0.0090332，滑窗更新逐字节一致，其他行原样保留。1.02 µs 的差值来自这次单卡小批量对照。[分段读数与校验](records/mega_mla_b1/segments.json)
+- **Engram** 使用投影后的 4 份 key 与共享 value。两侧输入代表相同数值。PyPTO 原生以 FP32 读写 residual，并在写回前舍入 BF16；DSL 原生以 BF16 读写。PyPTO 使用模型 T≥256 的成对处理路径。两侧逐元素验证了 5,898,240 个输出，最大绝对误差均为 0.0078125。结果涵盖这两种接口的访存差异。[分段读数与校验](records/engram/segments.json)
+
+### 同一 mega_mla 规格的精度边界
+
+直接生成非零 FP8/FP4 缓存编码及 scale 的压力输入，在 B=1 也能完成设备调用。该输入的 DSL 输出有 73,652 / 196,608 个元素超过原阈值，滑窗仍逐字节相等。双方使用模型量化器处理 BF16 历史激活生成的输入则全量通过。原始 B=48 的两次超时仍单独记录。[压力输入校验](records/mega_mla_b1/encoded-cache.json)
+
+在独立的设备重放中，实际 gather 的 393,216 个窗口元素和 1,572,864 个压缩元素都与 CPU 逐元素相等。把 DSL 设备导出的 Q、KV 直接交给 CPU 复算 attention，输出平均绝对误差为 0.000000372。在 WqB 之前，PyPTO 的参考流程将 Q 的 RMSNorm 结果舍入 BF16 后再量化，DSL 直接从 FP32 量化。固定投影权重、上游累加值和归一化公式，只插入这一次 BF16 舍入，预测的 Q 投影相对 DSL 设备的平均误差由 0.000000207 上升为 0.007986。将模型 Q 代入同一份已 gather 的 KV，attention 输出平均变化 0.01762，与压力输入观测到的平均差 0.01746 接近。[设备中间量对照](records/mega_mla_b1/rounding.json)

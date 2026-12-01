@@ -127,7 +127,7 @@ def reuse(device, put, load, entry):
     )
 
     def invoke():
-        mega_mla.mega_mla(*args, out=output, **options)
+        return mega_mla.mega_mla(*args, out=output, **options)
 
     def validate():
         return dict(
@@ -198,6 +198,23 @@ def setup(case, device_id, reuse_entry, upload):
     def load(name):
         return put(open_data(name))
 
+    if case == "engram":
+        import engram_gate
+
+        kv = open_data("gate_kv")
+        x, weight = load("gate_x"), load("gate_weight")
+        keys = put(kv[:, :4 * 5120].reshape(T, 4, 5120))
+        value = put(kv[:, 4 * 5120:])
+        output = torch.empty_like(x)
+        fn = engram_gate._get_run_callable(1e-6, 1e-6, 5120, 4, engram_gate._vector_core_count(), T, False)
+
+        def invoke():
+            fn(x, keys, value, weight, output)
+
+        def validate():
+            return {"output": validation_score(output.cpu(), open_data("gate_ref"), "engram")}
+
+        return invoke, validate, None
     if case == "epi":
         return epilogue(device, put, load)
     if case == "reuse":

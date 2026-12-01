@@ -55,7 +55,7 @@ def validate(case, worker, handles, destination):
                 "mismatches": encoder_mismatches,
             }
     else:
-        reference = {"swa": "swa_ref", "dual": "dual_ref", "epi": "epi_ref", "reuse": "dual_ref"}[case]
+        reference = {"swa": "swa_ref", "dual": "dual_ref", "epi": "epi_ref", "reuse": "dual_ref", "engram": "gate_ref"}[case]
         checks["output"] = validation_score(download("output"), open_data(reference), case)
         if case == "reuse":
             checks["window"] = window_scores(download("window"))

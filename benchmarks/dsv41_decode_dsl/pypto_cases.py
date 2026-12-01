@@ -28,9 +28,9 @@ from shared import (
     read_layout,
 )
 from sparse_attention import l2_gather_sparse_attention
-from subgraphs import cmp_main, reuse_main
+from subgraphs import cmp_main, engram_main, reuse_main
 
-CASES = ("swa", "dual", "epi", "cmp", "reuse")
+CASES = ("swa", "dual", "epi", "cmp", "reuse", "engram")
 WORKSPACE_LAYOUTS = {
     "zero_out": ((T, H * D), torch.bfloat16),
     "epi_out": ((T, 4, 5120), torch.float32),
@@ -71,6 +71,9 @@ def signature(case):
             ("output", "epi_out"),
         ]
         return o_proj_hc_post_validation, inputs, [("num_tokens", T)]
+    if case == "engram":
+        inputs = [("kv", "gate_kv"), ("weight", "gate_weight"), ("x", "gate_x"), ("output", "epi_out")]
+        return engram_main, inputs, []
     if case == "reuse":
         names = "x qa qa_sc qnorm qb qb_sc kv kv_sc kvnorm cos sin slots wi window ci compressed sink".split()
         return reuse_main, [(n, n) for n in names] + [("output", "zero_out")], [("num_tokens", T)]
@@ -94,7 +97,7 @@ def input_layout(case, name):
         shape[0] = COMPRESSOR_TOKENS
     elif case == "cmp" and name == "cu":
         shape[0] = COMPRESSOR_BATCH + 1
-    return shape, dtype
+    return shape, torch.float32 if name == "gate_x" else dtype
 
 
 def host_input(case, name):
@@ -106,7 +109,7 @@ def host_input(case, name):
         value = value[: shape[0]]
     if name == "window" and case in ("swa", "dual"):
         value.reshape(-1, 544)[open_data("slots").long()] = open_data("newkv")
-    return value.reshape(shape)
+    return value.to(dtype).reshape(shape)
 
 
 def build(case):

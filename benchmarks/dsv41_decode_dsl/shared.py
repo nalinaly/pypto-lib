@@ -17,7 +17,11 @@ import torch
 
 ROOT = Path(os.environ["RUN"]).resolve()
 DATA = ROOT / "inputs"
-B, S, L = 48, 6, 262144
+shape_file = ROOT / "shape.json"
+geometry = json.loads(shape_file.read_text()) if shape_file.exists() else {}
+B, S, L = (geometry.get("batch", 48), geometry.get("sequence", 6), geometry.get("history", 262144))
+if B < 1 or S < 1 or L < 512:
+    raise ValueError("需要正的批量、序列长度和至少 512 个历史位置")
 T, H, D, P = B * S, 64, 512, 128
 COMPRESSOR_BATCH = 32
 COMPRESSOR_TOKENS = COMPRESSOR_BATCH * S
@@ -89,6 +93,7 @@ def validation_score(actual, expected, case, key="output"):
     expected = expected.reshape(-1).float()
     difference = (actual - expected).abs()
     limits = {
+        "engram": (0.02, 0.02, 0.0),
         "swa": (0.003, 0.03, 0.0),
         "dual": (0.003, 0.03, 0.0),
         "epi": (0.01, 1 / 128, 0.005),

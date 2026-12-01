@@ -1,6 +1,6 @@
 # DSV4.1 decode 子图在 A5 上的 PyPTO 与 CANNBotDSL 对照
 
-比较三个融合子图和两个单任务对照。A 运行 PyPTO-lib 的生产子图，由 Simpler HBG 调度。B 运行 CANNBotDSL 样例，两个需要补齐输出的融合子图另接一个 DSL 核。汇总表、校验结论及两次超时记录见[实测结果](RESULTS.md)。
+第一轮比较三个融合子图和两个单任务对照。A 运行 PyPTO-lib 的生产子图，由 Simpler HBG 调度。B 运行 CANNBotDSL 样例，两个需要补齐输出的融合子图另接一个 DSL 核。汇总表、校验结论及两次超时记录见[实测结果](RESULTS.md)。
 
 | 用例参数 | 输入规模 | 两侧校验的边界 |
 |---|---|---|
@@ -8,6 +8,7 @@
 | `reuse` | B=48，T=288，窗口 128，压缩 Top-512 | 从归一化 hidden 和已有索引到 attention 输出及写后的窗口 cache |
 | `cmp` | B=32，T=192，压缩比 2，state 容量 8 | 双投影、池化、归一化与发布产生的 latent、state 和 FP4 cache 行 |
 | `dual` | B=48，T=288，窗口 128，加 512 个压缩位置 | 固定 Q、写后 KV 和 sink，校验双路 attention 输出 |
+| `engram` | B=48，T=288，4 路，每路 5120 维 | 相同 BF16 可表示的 residual、K、V 和 FP32 权重，到更新后的 residual |
 | `swa` | B=48，T=288，窗口 128 | 相同 Q、窗口 KV 和 sink，校验滑窗 attention 输出 |
 
 每个请求先有 262,144 个历史 token，再追加 1 个验证 token 和 5 个草稿 token。Compressor 采用样例原生支持的 B=32。其余四项使用 B=48。主干与两个单任务对照共用 CPU 生成的数据，输出投影读取双路 attention 的参考输出。
@@ -72,3 +73,20 @@ A 使用每个 invocation 的 AICore 起止时间。B 回放 ACLGraph，用 prof
 
 - **Compressor 的 1 字节差异。** 准备和测量结束后执行 `RUN="$RUN/jobs/$JOB_ID" bash run.sh diagnose`。脚本找出写回行、请求、位置和 scale 组，再对实际设备 latent 做一次 CPU RoPE、量化和打包。这样可辨别差异在量化发布前还是发布过程中出现。
 - **C1A reuse 的设备超时。** `run.sh submit reuse` 使用等长入口；`DSV41_REUSE_ENTRY=packed bash run.sh submit reuse` 改用 packed 入口。两者保留 B=48 和 256K 历史的业务输入。实测两个入口分别返回 `507014`。该用例的复核应结合退出状态、设备日志和 plog，耗时统计只接受有完整四段设备读数的用例。
+
+## 单独复测小批量 mega_mla
+
+B=1 保留每请求 6 个 token、256K 历史、H=64 和双路 K=128+512。以下配置由双方共用，历史 KV 从单位方差 BF16 正态激活用模型的 FP8/FP4 编码器生成。每个规格使用单独的数据目录。
+
+```bash
+: "${RUN:?设置此规格专用的目录}"
+mkdir -p "$RUN"
+echo '{"batch":1,"sequence":6,"history":262144,"cache_distribution":"normal"}' > "$RUN/shape.json"
+bash run.sh prepare reuse
+bash run.sh submit reuse
+python3 report.py --records records/mega_mla_b1/segments.json
+```
+
+将 `cache_distribution` 设为 `encoded` 可复现直接生成缓存编码的压力输入。重新准备数据后，`bash run.sh diagnose-mla` 会自动申请一张卡，抓取 Q 投影、缩放后的 Q 以及实际 gather 的 KV，在 CPU 上替换 Q 中间的舍入规则，结果写入作业的 `results/rounding.json`。诊断调用和同步均在独立作业中执行。[中间量复核](diagnose_mla.py)
+
+Engram 残差门可用 `bash run.sh prepare engram` 和 `bash run.sh submit engram` 单独测量。可从其他机器直接运行 `python3 report.py --records records/engram/segments.json` 复算已归档结果。

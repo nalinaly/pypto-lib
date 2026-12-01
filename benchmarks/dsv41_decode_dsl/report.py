@@ -18,7 +18,7 @@ from statistics import mean
 
 RECORDS = Path(__file__).resolve().parent / "records"
 # 每次图重放的业务核数，额外的 MTE、事件和 ACLGraph 控制任务单独处理。
-KERNEL_COUNT = {"epi": 2, "reuse": 1, "cmp": 2, "dual": 1, "swa": 1}
+KERNEL_COUNT = {"epi": 2, "reuse": 1, "cmp": 2, "dual": 1, "swa": 1, "engram": 1}
 SEGMENTS = ("A1", "B1", "B2", "A2")
 READINGS = 5
 
@@ -113,10 +113,12 @@ def read_run(run, job):
                 record["graph_replays"] = read_graph_replays(path.with_suffix(".trace.json"), case)
                 record["replay_validation"] = result["replay_validation"]
             segments[segment] = record
-        cases[case] = segments
+        if segments or list(log_dir.glob(f"{case}-*.log")):
+            cases[case] = segments
     if not any(cases.values()):
         raise ValueError(f"No segment result files found in {run / 'results'}")
-    return {"job": job, "device": device, "cases": cases}
+    shape = run / "shape.json"
+    return {"job": job, "device": device, "cases": cases, "shape": json.loads(shape.read_text()) if shape.exists() else {}}
 
 
 def timed_readings(record, case, segment):
@@ -158,8 +160,7 @@ def validation_notes(value, path=""):
 def summarize(run):
     samples = []
     table = {}
-    for case in KERNEL_COUNT:
-        segments = run["cases"].get(case, {})
+    for case, segments in run["cases"].items():
         missing = [key for key in SEGMENTS if key not in segments]
         if missing:
             table[case] = {"missing_segments": missing}
@@ -182,7 +183,8 @@ def summarize(run):
         for segment, values in readings.items():
             for index, elapsed in enumerate(values, start=1):
                 samples.append(
-                    [case, 32 if case == "cmp" else 48, 262144, segment, index, elapsed.normalize()]
+                    [case, 32 if case == "cmp" else run.get("shape", {}).get("batch", 48),
+                     "" if case == "engram" else run.get("shape", {}).get("history", 262144), segment, index, elapsed.normalize()]
                 )
     return table, samples
 
@@ -192,13 +194,14 @@ def main():
     parser.add_argument("--run", type=Path, help="新任务输出目录，和 --job 一起使用，也可以通过 RUN 指定")
     parser.add_argument("--job", help="RUN/logs 下的任务编号")
     parser.add_argument("--output", type=Path, help="写出 samples.csv、summary.json 和 segments.json 的目录")
+    parser.add_argument("--records", type=Path, default=RECORDS / "segments.json", help="从归档的分段 JSON 复算")
     args = parser.parse_args()
     if args.run is not None and not args.job:
         parser.error("--run requires --job")
     run_path = args.run or (Path(os.environ["RUN"]) if args.job and os.environ.get("RUN") else None)
     if args.job and run_path is None:
         parser.error("--job requires --run or RUN")
-    run = read_run(run_path, args.job) if args.job else json.loads((RECORDS / "segments.json").read_text())
+    run = read_run(run_path, args.job) if args.job else json.loads(args.records.read_text())
     table, samples = summarize(run)
     print(f"{run['job']}  device={run['device']}  us")
     print(f"{'case':8s} {'A1':>9} {'B1':>9} {'B2':>9} {'A2':>9} {'PyPTO':>9} {'DSL':>9} {'change':>9}")

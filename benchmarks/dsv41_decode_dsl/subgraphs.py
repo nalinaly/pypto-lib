@@ -28,6 +28,7 @@ from decode_c1a_reuse import (
     gather_sparse_attention,
 )
 from config import STATE_CAPACITY, B_DYN, STATE_BLOCKS_DYN, Q_START_DYN
+from engram import _engram_gate_unmasked
 from compressor import c2a_compressor_project, c2a_compressor_publish
 
 
@@ -129,3 +130,13 @@ def cmp_main(
         partition="request",
     )
     return latent
+
+
+@pl.jit
+def engram_main(
+    kv: pl.Tensor[[T_DYN, 5 * D], pl.BF16],
+    weight: pl.Tensor[[4, D], pl.FP32],
+    x: pl.Tensor[[T_DYN, 4, D], pl.FP32],
+    output: pl.Out[pl.Tensor[[T_DYN, 4, D], pl.FP32]],
+):
+    return _engram_gate_unmasked(kv, weight, x, output, pl.tensor.dim(x, 0))

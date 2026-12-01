@@ -5,9 +5,10 @@ set -eo pipefail
 
 usage() {
     cat <<'EOF'
-run.sh prepare [swa dual epi cmp reuse]    生成 CPU 输入与参考结果，编译所选 PyPTO 子图
-run.sh submit  [swa dual epi cmp reuse]    自动分配一张卡，完成同卡 A1/B1/B2/A2
-run.sh board   [swa dual epi cmp reuse]    队列作业内执行
+run.sh prepare [swa dual epi cmp reuse engram]    生成 CPU 输入与参考结果，编译所选 PyPTO 子图
+run.sh submit  [swa dual epi cmp reuse engram]    自动分配一张卡，完成同卡 A1/B1/B2/A2
+run.sh board   [swa dual epi cmp reuse engram]    队列作业内执行
+run.sh diagnose-mla                        自动分配一张卡，复核已准备的 reuse 输入的精度差异
 run.sh diagnose                            从已完成任务的 RUN 复核 Compressor 的缓存差异
 RUN 为数据目录，DSL 为 cannbot-dsl 样例仓。工具链配置见 README.md。
 EOF
@@ -20,7 +21,7 @@ fi
 
 action=$1
 shift
-case "$action" in prepare|submit|board|diagnose) ;; *) usage >&2; exit 2 ;; esac
+case "$action" in prepare|submit|board|diagnose|diagnose-mla|diagnose-mla-board) ;; *) usage >&2; exit 2 ;; esac
 bench=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 lib=$(cd "$bench/../.." && pwd -P)
 : "${RUN:?请设置准备数据的目录 RUN}" "${DSL:?请设置样例仓目录 DSL}"
@@ -28,19 +29,25 @@ RUN=$(realpath -m -- "$RUN")
 DSL=$(cd "$DSL" && pwd -P)
 export RUN DSL
 cases=()
-for item in "$@"; do
+while (( $# )); do
+    item=$1
+    shift
+    if [[ "$action" == *board && "$item" == --device && ${1:-} == "${TASK_DEVICE:-}" ]]; then
+        shift
+        continue
+    fi
     case "$item" in
-        swa|dual|epi|cmp|reuse) cases+=("$item") ;;
+        swa|dual|epi|cmp|reuse|engram) cases+=("$item") ;;
         *)
             # 部分队列版本在命令末尾附加实际分配的设备号。
-            if [[ "$action" == board && "$item" == "${TASK_DEVICE:-}" && "$item" =~ ^[0-9]+$ ]]; then
+            if [[ "$action" == *board && "$item" == "${TASK_DEVICE:-}" && "$item" =~ ^[0-9]+$ ]]; then
                 continue
             fi
             echo "未知用例 $item" >&2
             exit 2 ;;
     esac
 done
-if (( ${#cases[@]} == 0 )); then cases=(swa dual epi cmp reuse); fi
+if (( ${#cases[@]} == 0 )); then cases=(swa dual epi cmp reuse engram); fi
 
 # 两个解释器各自加载 CANN 及其运行库；环境脚本可以切换工作目录。
 with_python() (
@@ -76,15 +83,19 @@ prepared=$RUN
 case "$action" in
     prepare)
         mkdir -p "$RUN"/{inputs,tmp,compile,compatibility,cache}
-        with_python A data.py
-        with_python A make_comp.py
-        with_python B prepare_dsl.py
+        case " ${cases[*]} " in
+            *" epi "*) with_python A data.py ;;
+            *" reuse "*|*" cmp "*|*" swa "*|*" dual "*) with_python A data.py --attention-only ;;
+        esac
+        if [[ " ${cases[*]} " == *" cmp "* ]]; then with_python A make_comp.py; fi
+        if [[ " ${cases[*]} " == *" engram "* ]]; then with_python A engram_input.py; fi
+        case " ${cases[*]} " in *" swa "*|*" dual "*) with_python B prepare_dsl.py ;; esac
         for item in "${cases[@]}"; do with_python A pypto_cases.py "$item"; done
         ;;
     diagnose)
         with_python A diagnose_cmp.py
         ;;
-    submit)
+    submit|diagnose-mla)
         : "${TASKQUEUE_DEVICE_CONF:?请选择工作区的 performance-task-submit.conf}"
         TASKQUEUE_DEVICE_CONF=$(realpath -e -- "$TASKQUEUE_DEVICE_CONF")
         export TASKQUEUE_DEVICE_CONF
@@ -92,10 +103,14 @@ case "$action" in
         for name in PYPTO_ENV DSL_ENV CANN_ENV PYPTO_PYTHON DSL_PYTHON DSV41_REUSE_ENTRY; do
             if [[ -n "${!name:-}" ]]; then forward+=(--env "$name"); fi
         done
-        printf -v command '%q ' bash "$bench/run.sh" board "${cases[@]}"
+        if [[ "$action" == diagnose-mla ]]; then
+            printf -v command '%q ' bash "$bench/run.sh" diagnose-mla-board
+        else
+            printf -v command '%q ' bash "$bench/run.sh" board "${cases[@]}"
+        fi
         exec task-submit --device auto --device-num 1 --timeout 3600 --max-time 2700 "${forward[@]}" --run "$command"
         ;;
-    board)
+    board|diagnose-mla-board)
         : "${TASKQUEUE_TASK_ID:?请通过任务队列提交}" "${TASKQUEUE_DEVICE_CONF:?缺少队列配置}"
         if [[ ! "${TASK_DEVICE:-}" =~ ^[0-9]+$ ]]; then
             echo "需要一张自动分配的 NPU，实际 TASK_DEVICE=${TASK_DEVICE:-}" >&2
@@ -109,6 +124,12 @@ case "$action" in
         printf '%s\n' "$TASK_DEVICE" > "$log/device"
         printf 'TASK_DEVICE=%s\nRUN=%s\n' "$TASK_DEVICE" "$RUN"
         ln -s "$prepared/inputs" "$prepared/compatibility" "$RUN/"
+        if [[ -f "$prepared/shape.json" ]]; then ln -s "$prepared/shape.json" "$RUN/"; fi
+        if [[ "$action" == diagnose-mla-board ]]; then
+            with_python B diagnose_mla.py capture
+            with_python A diagnose_mla.py compare
+            exit
+        fi
         failed=0
         for item in "${cases[@]}"; do
             for suffix in path runtime; do ln -s "$prepared/$item.$suffix" "$RUN/"; done

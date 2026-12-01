@@ -1,0 +1,48 @@
+{
+  "device": 7,
+  "job": "task_20261201_172907_2802714216",
+  "metrics": {
+    "qfull_pypto": {
+      "mae": 0.007986422628164291,
+      "max_abs": 0.1917724609375,
+      "different": 174200,
+      "elements": 196608
+    },
+    "qfull_dsl_fp32": {
+      "mae": 2.0740321815537754e-07,
+      "max_abs": 0.0078125,
+      "different": 71,
+      "elements": 196608
+    },
+    "qfull_dsl_with_bf16_round": {
+      "mae": 0.007986422628164291,
+      "max_abs": 0.1917724609375,
+      "different": 174200,
+      "elements": 196608
+    },
+    "window_gather": {
+      "mae": 0.0,
+      "max_abs": 0.0,
+      "different": 0,
+      "elements": 393216
+    },
+    "compressed_gather": {
+      "mae": 0.0,
+      "max_abs": 0.0,
+      "different": 0,
+      "elements": 1572864
+    },
+    "device_vs_replayed_attention": {
+      "mae": 3.7168015865063353e-07,
+      "max_abs": 0.0625,
+      "different": 20,
+      "elements": 196608
+    },
+    "substituting_model_query": {
+      "mae": 0.017621174454689026,
+      "max_abs": 0.39453125,
+      "different": 183541,
+      "elements": 196608
+    }
+  }
+}

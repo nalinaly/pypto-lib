@@ -7,6 +7,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+import argparse
 import json
 
 import numpy as np
@@ -20,10 +21,11 @@ from quant import (
     pack_fp8_nz,
     pack_quantized_cache,
     quantize_mxfp8_cache,
+    quantize_mxfp4_cache,
     unpack_fp8_nz,
     unpack_mx_b_scale,
 )
-from shared import B, D, DATA, H, L, P, S, T, open_data, save
+from shared import B, D, DATA, H, L, P, S, T, geometry, open_data, save
 from sparse_attention import golden_gather_sparse_attention
 from utils import window_metadata
 
@@ -32,8 +34,19 @@ def make_pool(name, pages, width, group, payload_bytes, rng):
     # 0 号页留空；每个请求拥有 256K 前缀以及 6 行追加位置的物理页。
     shape = (1 + B * pages, P, 1, width)
     mapped = np.memmap(DATA / f"{name}.bin", mode="w+", dtype="uint8", shape=shape)
-    for start in range(0, shape[0], 512):
-        rows = mapped[start : start + 512].reshape(-1, width)
+    distribution = geometry.get("cache_distribution", "encoded")
+    if distribution not in ("encoded", "normal"):
+        raise ValueError(f"未知 KV 历史数据分布 {distribution}")
+    chunk = 8 if distribution == "normal" else 512
+    for start in range(0, shape[0], chunk):
+        rows = mapped[start : start + chunk].reshape(-1, width)
+        if distribution == "normal":
+            # 从单位方差 BF16 历史激活生成记录，双方读取相同的已量化页池。
+            source = torch.from_numpy(rng.standard_normal((len(rows), D), dtype=np.float32)).bfloat16()
+            fields = (quantize_mxfp8_cache(source) if payload_bytes == D
+                      else quantize_mxfp4_cache(source, 16, "bf16"))
+            rows[:] = pack_quantized_cache(*fields).numpy()
+            continue
         payload = rng.integers(0, 256, (len(rows), payload_bytes), dtype="uint8")
         if payload_bytes == 512:
             payload = (payload & 128) | (44 + (payload & 127) % 30)
@@ -152,8 +165,12 @@ def prepare_epilogue():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--attention-only", action="store_true")
+    args = parser.parse_args()
     DATA.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(17)
     torch.set_num_threads(8)
     prepare_attention()
-    prepare_epilogue()
+    if not args.attention_only:
+        prepare_epilogue()
