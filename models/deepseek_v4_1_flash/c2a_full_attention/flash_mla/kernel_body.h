@@ -1166,14 +1166,15 @@ __aicore__ __forceinline__ void Kernel<CONFIG>::sparse_attn_fwd_kernel_devfunc(c
                     #pragma unroll
                     for (uint32_t i = 0; i < B_TOPK_PER_V / 2; ++i) {
                         uint64_t offset = cur_ub_global_kv_ptr_offset[i];
-                        uint32_t n_burst = offset != 0xFFFFFFFFFFFFFFFFul ? 2 : 0;
-                        asc_copy_gm2ub_align(dst, kv_base + offset, n_burst,
-                            F::BYTES_PER_TOKEN, 0, 0, false,
-                            // 同一请求的解码行会重复读取滑窗 KV。
-                            (NUM_HEAD_SPLITS > 1 || (H_Q == 64 && !F::IS_FP4))
-                                ? asc_load_l2_cache_mode::NORMAL_LAST_VICTIM
-                                : asc_load_l2_cache_mode::NOTALLOC_KEEP,
-                            cur_ub_src_stride_in_gather2_ptr[i], UB_TOKEN_BYTES);
+                        if (offset != UINT64_MAX) {
+                            asc_copy_gm2ub_align(dst, kv_base + offset, 2,
+                                F::BYTES_PER_TOKEN, 0, 0, false,
+                                // 同一请求的解码行会重复读取滑窗 KV。
+                                (NUM_HEAD_SPLITS > 1 || (H_Q == 64 && !F::IS_FP4))
+                                    ? asc_load_l2_cache_mode::NORMAL_LAST_VICTIM
+                                    : asc_load_l2_cache_mode::NOTALLOC_KEEP,
+                                cur_ub_src_stride_in_gather2_ptr[i], UB_TOKEN_BYTES);
+                        }
                         dst += 2 * UB_TOKEN_BYTES;
                     }
                 });
@@ -1183,18 +1184,19 @@ __aicore__ __forceinline__ void Kernel<CONFIG>::sparse_attn_fwd_kernel_devfunc(c
                 #pragma unroll
                 for (uint32_t i = 0; i < B_TOPK_PER_V / 2; i += 1) {
                     uint64_t cur_global_kv_ptr_offset = cur_ub_global_kv_ptr_offset[i];
-                    __gm__ gathered_kv_t* cur_base_ptr = (__gm__ gathered_kv_t*)((__gm__ char*)params.kv + cur_global_kv_ptr_offset);
-                    uint32_t n_burst = cur_global_kv_ptr_offset != invalid_global_kv_ptr_offset ? 2 : 0;
-                    asc_copy_gm2ub_align(
-                        (__ubuf__ gathered_kv_t*)cur_ub_gathered_kv_ptr,
-                        cur_base_ptr,
-                        n_burst,   // Skip the load if both indices are invalid to avoid one L2 slice being congested
-                        D_QK * sizeof(gathered_kv_t),
-                        0, 0, false,
-                        asc_load_l2_cache_mode::NORMAL_LAST_VICTIM,
-                        *(cur_ub_src_stride_in_gather2_ptr+i),
-                        D_QK * sizeof(gathered_kv_t)
-                    );
+                    if (cur_global_kv_ptr_offset != invalid_global_kv_ptr_offset) {
+                        __gm__ gathered_kv_t* cur_base_ptr = (__gm__ gathered_kv_t*)((__gm__ char*)params.kv + cur_global_kv_ptr_offset);
+                        asc_copy_gm2ub_align(
+                            (__ubuf__ gathered_kv_t*)cur_ub_gathered_kv_ptr,
+                            cur_base_ptr,
+                            2,
+                            D_QK * sizeof(gathered_kv_t),
+                            0, 0, false,
+                            asc_load_l2_cache_mode::NORMAL_LAST_VICTIM,
+                            *(cur_ub_src_stride_in_gather2_ptr+i),
+                            D_QK * sizeof(gathered_kv_t)
+                        );
+                    }
                     cur_ub_gathered_kv_ptr += 2 * D_VO;
                 }
             }
