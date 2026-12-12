@@ -6,31 +6,30 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
-"""A5 的索引 K 投影和同页量化写回，供 96 个当前 token 的 C2A 路径使用。"""
+"""A5 的索引 K 投影和同页量化写回，按编译时的行数分块。"""
 
 import pypto.language as pl
 from config import C2A_STORAGE_ROWS, INDEX_CACHE_GROUP, FLASH
-from decode_indexer import INDEX_PROJ_K_TILE, _publish_index_worker
+from c2a_full_attention.packed_index import INDEX_PROJ_K_TILE, _publish_index_worker
 
 HEAD_DIM = FLASH.head_dim
 INDEX_DIM = FLASH.index_head_dim
 INDEX_BYTES = INDEX_DIM // 2 + INDEX_DIM // INDEX_CACHE_GROUP
-TOKEN_TILE = 96
 
 
 @pl.jit.incore(level=pl.Level.AIC)
 def _index_key_owner_cube(
-    latent: pl.Tensor, weight: pl.Tensor, projected: pl.Out[pl.Tensor], active: pl.Scalar[pl.INT32]
+    latent: pl.Tensor, weight: pl.Tensor, projected: pl.Out[pl.Tensor], active: pl.Scalar[pl.INT32], tile_rows: pl.constexpr
 ):
     pl.func_attr({"split_aiv": True})
     cluster = pl.tile.get_block_idx()
-    # 每个簇独立投影全部 96 行，两个 AIV 按物理页分工，只消费所属的行。
-    acc = pl.tile.create([TOKEN_TILE, INDEX_DIM], dtype=pl.FP32)
+    # 每个簇独立投影整块输入，两个 AIV 按物理页分工，只消费所属的行。
+    acc = pl.tile.create([tile_rows, INDEX_DIM], dtype=pl.FP32)
     for k in pl.range(0, HEAD_DIM, INDEX_PROJ_K_TILE):
         x = pl.load(
             latent,
             [0, k],
-            [TOKEN_TILE, INDEX_PROJ_K_TILE],
+            [tile_rows, INDEX_PROJ_K_TILE],
             valid_shape=[pl.cast(active, pl.INDEX), INDEX_PROJ_K_TILE],
             target_memory=pl.Mem.Mat,
         )
@@ -41,9 +40,9 @@ def _index_key_owner_cube(
             target_memory=pl.Mem.Mat,
             cache=pl.CachePolicy.NOT_ALLOC_KEEP,
         )
-        acc = pl.matmul_acc(acc, pl.set_validshape(x, TOKEN_TILE, INDEX_PROJ_K_TILE), w, init_cond=(k == 0))
+        acc = pl.matmul_acc(acc, pl.set_validshape(x, tile_rows, INDEX_PROJ_K_TILE), w, init_cond=(k == 0))
     projected = pl.store(
-        pl.set_validshape(acc, pl.cast(active, pl.INDEX), INDEX_DIM), [cluster * TOKEN_TILE, 0], projected
+        pl.set_validshape(acc, pl.cast(active, pl.INDEX), INDEX_DIM), [cluster * tile_rows, 0], projected
     )
     pl.system.set_intra_block(2, pipe=pl.PipeType.FIX, core_type=pl.KernelType.AIC)
     pl.system.set_intra_block(18, pipe=pl.PipeType.FIX, core_type=pl.KernelType.AIC)
@@ -59,6 +58,7 @@ def _index_key_owner_vector(
     slots_matrix: pl.Tensor,
     page_bytes: pl.InOut[pl.Tensor],
     num_tokens: pl.Scalar[pl.INT32],
+    tile_rows: pl.constexpr,
 ):
     pl.func_attr({"split_aiv": True, "dual_aiv_dispatch": True})
     cluster = pl.tile.get_block_idx()
@@ -76,10 +76,10 @@ def _index_key_owner_vector(
         C2A_STORAGE_ROWS,
         worker,
         workers,
-        cluster * TOKEN_TILE,
+        cluster * tile_rows,
         True,
         C2A_STORAGE_ROWS,
-        TOKEN_TILE,
+        tile_rows,
     )
     return page_bytes
 
@@ -95,9 +95,10 @@ def _index_key_owner_group(
     pages: pl.InOut[pl.Tensor],
     scratch: pl.InOut[pl.Tensor],
     active: pl.Scalar[pl.INT32],
+    tile_rows: pl.constexpr,
 ):
-    scratch = _index_key_owner_cube(latent, wk, scratch, active)
-    pages = _index_key_owner_vector(scratch, gamma, cos, sin, slots, pages, active)
+    scratch = _index_key_owner_cube(latent, wk, scratch, active, tile_rows)
+    pages = _index_key_owner_vector(scratch, gamma, cos, sin, slots, pages, active, tile_rows)
     return pages, scratch
 
 
@@ -111,11 +112,12 @@ def project_publish_key(
     slots: pl.Tensor,
     cache: pl.Tensor,
     active: pl.Scalar[pl.INT32],
+    tile_rows: pl.constexpr,
 ):
     workers = pl.min(8, pl.system.available_cluster_count())
-    staged = pl.create_tensor([workers * TOKEN_TILE, INDEX_DIM], dtype=pl.BF16)
+    staged = pl.create_tensor([workers * tile_rows, INDEX_DIM], dtype=pl.BF16)
     ids = pl.reshape(slots, [1, pl.tensor.dim(slots, 0)])
     flat = pl.reshape(cache, [pl.tensor.dim(cache, 0), C2A_STORAGE_ROWS * INDEX_BYTES])
     with pl.spmd(workers, name_hint="index_key_page_owner"):
-        _written, _projected = _index_key_owner_group(latent, wk, gamma, cos, sin, ids, flat, staged, active)
+        _written, _projected = _index_key_owner_group(latent, wk, gamma, cos, sin, ids, flat, staged, active, tile_rows)
     return cache

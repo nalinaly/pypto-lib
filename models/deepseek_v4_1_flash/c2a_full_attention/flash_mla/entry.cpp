@@ -71,7 +71,7 @@ extern "C" __aicore__ void kernel_entry(__gm__ int64_t *argv) {
     p.stride_extra_kv_block = p.extra_page_block_size * 288;
     p.stride_extra_kv_row = 288;
     p.stride_lse_b = p.stride_lse_s_q = 64;
-    p.num_sm = 32;
+    p.num_sm = get_block_num(argv);
     // 两个页长的整数除法常量，均由高位乘 2^31 再右移实现。
     K::AuxParams aux{};
     aux.page_block_size_fast_div_mod.multiplier = 0x80000000u;

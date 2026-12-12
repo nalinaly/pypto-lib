@@ -9,8 +9,8 @@
 """普通权重使用 MIX 完成 FFN 前处理，预打包路径由 AIV 就地归并已就绪的分带投影。"""
 
 import pypto.language as pl
-from hc import hc_finish_rows, hc_linear_worker, hc_sinkhorn_worker
-from hc import D, HC_DIM, HC_DIM_INV, HC_MULT, NORM_EPS, MIX_PAD, MIX_HC, LINEAR_OK
+from c2a_full_attention.hc_fp32 import hc_finish_rows, hc_linear_worker, hc_sinkhorn_worker
+from c2a_full_attention.hc_fp32 import D, HC_DIM, HC_DIM_INV, HC_MULT, NORM_EPS, MIX_PAD, MIX_HC, LINEAR_OK
 from rmsnorm import _rms_norm_rows
 
 

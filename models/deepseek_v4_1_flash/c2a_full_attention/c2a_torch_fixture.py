@@ -78,33 +78,19 @@ def _index_fields(cache):
 def _use_native_caches(v):
     from quant import encode_e8m0
 
+    # 早期文件将两种 KV 缓存的 scale 存为 BF16。主线现已直接生成原生字节。
     window = v["window_cache"]
-    window_scale = window[..., 512:].contiguous().view(torch.bfloat16)
-    v["window_cache"] = torch.cat([window[..., :512], encode_e8m0(window_scale)], dim=-1)
+    if window.shape[-1] == 544:
+        scale = window[..., 512:].contiguous().view(torch.bfloat16)
+        v["window_cache"] = torch.cat([window[..., :512], encode_e8m0(scale)], dim=-1)
     compressed = v["compressed_cache"]
-    scale = compressed[..., 256:].contiguous().view(torch.bfloat16).to(torch.float8_e4m3fn)
-    v["compressed_cache"] = torch.cat([compressed[..., :256], scale.view(torch.uint8)], dim=-1)
+    if compressed.shape[-1] == 320:
+        scale = compressed[..., 256:].contiguous().view(torch.bfloat16).to(torch.float8_e4m3fn)
+        v["compressed_cache"] = torch.cat([compressed[..., :256], scale.view(torch.uint8)], dim=-1)
     index = v["index_cache"]
     scales = v.pop("index_cache_scale").view(torch.uint8)
     v["index_cache"] = torch.cat([index.flatten(1), scales.flatten(1)], dim=1).reshape(*index.shape[:-1], 68)
     v["state_cache"] = v["state_cache"].unflatten(-1, (2, 512)).flip((-2,))
-
-
-def _unpack_native_for_cpu(v):
-    from quant import decode_e8m0, pack_quantized_cache
-
-    window = v["window_cache"]
-    compressed = v["compressed_cache"]
-    payload, scale = _index_fields(v["index_cache"])
-    return dict(
-        window_cache=pack_quantized_cache(window[..., :512].view(torch.float8_e4m3fn), decode_e8m0(window[..., 512:]).bfloat16()),
-        compressed_cache=pack_quantized_cache(
-            compressed[..., :256], compressed[..., 256:].contiguous().view(torch.float8_e4m3fn).bfloat16()
-        ),
-        index_cache=payload.contiguous(),
-        index_cache_scale=scale.contiguous().view(torch.float8_e8m0fnu),
-        state_cache=v["state_cache"].flip((-2,)).flatten(-2),
-    )
 
 
 def _native_compressed_quantize(value):
@@ -116,16 +102,21 @@ def _native_compressed_quantize(value):
     scale = (amax * (1 / 6)).clamp(2**-9, 448).to(torch.float8_e4m3fn)
     normalized = (groups * scale.float().reciprocal().unsqueeze(-1)).clamp(-6, 6)
     codes = _nearest_fp4_indices(normalized, round_to_even=True)
-    return _pack_fp4(codes.flatten(-2)), scale.bfloat16()
+    return _pack_fp4(codes.flatten(-2)), scale
 
 
-def _inputs(batch, history, seed):
+def _inputs(batch, history, seed, dspark=3):
     from decode_c2a_full import build_c2a_specs, l2_decode_c2a_full
     from quant import pack_bf16_nz, pack_fp8_nz, pack_mx_b_scale, pack_quantized_cache
+    from hc import decode_attention_fixture_inputs
+    from qkv_proj_rope import decode_qkv_fixture_names
     from quant import unpack_fp8_nz
     from utils import compact_window_table
 
-    t = batch * 6
+    if dspark not in (3, 5):
+        raise ValueError("Dspark 必须是 3 或 5")
+    width = dspark + 1
+    t = batch * width
     g = torch.Generator().manual_seed(seed)
     # 复用模型权重、滑窗和状态的布局；压缩历史按真实页数单独分配。
     specs = build_c2a_specs(
@@ -134,11 +125,20 @@ def _inputs(batch, history, seed):
         batch,
         seed=seed,
         start_pos=[128] * batch,
-        query_lens=[6] * batch,
-        param_names=l2_decode_c2a_full.param_names,
+        query_lens=[width] * batch,
+        param_names=decode_attention_fixture_inputs(
+            decode_qkv_fixture_names(l2_decode_c2a_full.param_names, indexed=True)
+        ),
     )
     v = {s.name: s.init_value() for s in specs if s.name != "num_tokens"}
-    del v["x_hc"], v["output"]
+    v["next_pre_mix"] = torch.zeros(t, 4)
+    # 主线使用连续的 [N, K] 及成对的 INT16 量化因子，算子入口仍接收 NZ 和 MX_B_NN。
+    for name in ("wo_a", "wo_b"):
+        v[name] = pack_fp8_nz(v[name].transpose(-1, -2))
+        pairs = v[name + "_scale"].transpose(-1, -2).contiguous()
+        scales = pairs.view(torch.uint8).transpose(-1, -2)
+        v[name + "_scale"] = pack_mx_b_scale(scales).view(torch.float8_e8m0fnu)
+
     # 设置稳定的 Top512 分数边界，避免同分浮动使无关 token 在阈值处互换。
     # 保留随机 Q/KV/输出主投影，固定 WqA 的一个通道和 Index-Q 的读取通道。
     wa = unpack_fp8_nz(v["wq_a"])
@@ -155,13 +155,13 @@ def _inputs(batch, history, seed):
     v["index_weights_proj"] = pack_bf16_nz(w)
 
     rows = 64
-    cols = (history + 12 + 2 * rows - 1) // (2 * rows)
+    cols = (history + 2 * width + 2 * rows - 1) // (2 * rows)
     pages = 1 + batch * cols
     table = (1 + torch.randperm(batch * cols, generator=g)).int().reshape(batch, cols)
     v["index_block_table"] = table
     dictionary = torch.randn(4096, 512, generator=g).bfloat16()
     encoded = pack_quantized_cache(*_native_compressed_quantize(dictionary))
-    pool = torch.empty(pages, rows, 1, 320, dtype=torch.uint8)
+    pool = torch.empty(pages, rows, 1, encoded.shape[-1], dtype=torch.uint8)
     for start in range(0, pages, 256):
         block = pool[start : start + 256]
         block.copy_(encoded[torch.randint(len(encoded), block.shape[:-1], generator=g)])
@@ -176,7 +176,7 @@ def _inputs(batch, history, seed):
         scales.reshape(-1, 4)[physical] = 132
     v["index_cache"] = keys
     v["index_cache_scale"] = scales.view(torch.float8_e8m0fnu)
-    window_table, win_pages = compact_window_table([history] * batch, [12] * batch)
+    window_table, win_pages = compact_window_table([history] * batch, [2 * width] * batch)
     source = v["window_cache"]
     v["window_cache"] = source[torch.arange(win_pages) % source.shape[0]].clone()
     for name, shape in (("hc_ffn_fn", (24, 4 * 5120)), ("hc_ffn_scale", (3,)), ("hc_ffn_base", (24,))):
@@ -200,7 +200,10 @@ def _step(v, window_table, lengths, prefix, seed):
     from rope_tables import precompute_rope_tables
 
     g = torch.Generator().manual_seed(seed)
-    t = len(lengths) * 6
+    t = v["attention_hidden"].shape[0]
+    width = t // len(lengths)
+    if t % len(lengths) or any(length < 1 or length > width for length in lengths):
+        raise ValueError("每个请求的有效长度必须在 1 到 Dspark + 1 之间")
     requests = torch.arange(len(lengths)).repeat_interleave(torch.tensor(lengths))
     pos = torch.cat([torch.arange(prefix, prefix + length) for length in lengths])
     active = len(pos)
@@ -208,7 +211,7 @@ def _step(v, window_table, lengths, prefix, seed):
     def pad(a, value):
         return torch.cat((a, a.new_full((t - active, *a.shape[1:]), value)))
 
-    cos, sin = precompute_rope_tables(prefix + 6, compressed_attention=True)
+    cos, sin = precompute_rope_tables(prefix + width, compressed_attention=True)
     pair = (pos + 1) % 2 == 0
     win_slots, win_indices, _ = window_metadata(pos, requests, window_table)
     v.update(
@@ -231,26 +234,131 @@ def _step(v, window_table, lengths, prefix, seed):
     )
 
 
-def _reference(v, active):
-    from decode_c2a_full import golden_c2a
-    from hc import golden_hc_mixes, golden_hc_collapse, golden_hc_head_norm, golden_hc_post
+def _attention(v, query):
+    """按设备的分块与重缩放时机舍入 BF16 概率，最后合入 sink。"""
+    from quant import dequantize_mxfp4_cache, dequantize_mxfp8_cache, unpack_quantized_cache
 
-    v["x_hc"] = golden_hc_post(
+    native = v["index_block_table"].shape[0] == 16 and query.shape[0] in (64, 96)
+    block = 64 if native else 128
+
+    q = query.float()
+    maximum = q.new_full(q.shape[:-1], -1e30)
+    running_max = maximum
+    denominator = torch.zeros_like(maximum)
+    numerator = torch.zeros_like(q)
+    for cache, indices, fp4 in (
+        (v["window_cache"], v["window_indices"], False),
+        (v["compressed_cache"], v["topk_indices"], True),
+    ):
+        flat = cache.flatten(0, -2)
+        for rows in indices.long().split(block, dim=-1):
+            valid = rows >= 0
+            if not valid.any():
+                continue
+            payload, scales = unpack_quantized_cache(flat[rows.clamp_min(0)], fp4)
+            if fp4:
+                values = dequantize_mxfp4_cache(payload, scales, 16, "e4m3")
+            else:
+                values = dequantize_mxfp8_cache(payload, scales)
+            values = values.bfloat16().float().masked_fill(~valid.unsqueeze(-1), 0)
+            scores = torch.einsum("thd,tkd->thk", q, values) * q.shape[-1] ** -0.5
+            scores = scores.masked_fill(~valid.unsqueeze(1), -1e30)
+            running_max = torch.maximum(running_max, scores.amax(dim=-1))
+            updated = running_max
+            if native:
+                # 每个 AIV 处理 32 个头，最大值增量超过阈值才同步重缩放这一组。
+                delta = (updated - maximum).unflatten(-1, (-1, 32))
+                change = (delta.amax(-1) > 6.0).repeat_interleave(32, dim=-1)
+                updated = torch.where(change, updated, maximum)
+            correction = torch.exp(maximum - updated)
+            p = torch.exp(scores - updated.unsqueeze(-1)).masked_fill(~valid.unsqueeze(1), 0)
+            denominator = denominator * correction + p.sum(dim=-1)
+            numerator = numerator * correction.unsqueeze(-1) + torch.einsum("thk,tkd->thd", p.bfloat16().float(), values)
+            maximum = updated
+    sink = v["attn_sink"].float()
+    updated = torch.maximum(maximum, sink)
+    correction = torch.exp(maximum - updated)
+    denominator = denominator * correction + torch.exp(sink - updated)
+    return (numerator * (correction / denominator).unsqueeze(-1)).bfloat16()
+
+
+def _project_output(v, attention):
+    """使用原始 NZ 权重与本算子两次 OCP 激活量化的舍入边界。"""
+    from gemm import golden_gemm_bf16_via_mxfp8_to_bf16_sequential, golden_mxfp8_linear_grouped_sum
+    from qkv_proj_rope import golden_rope_tail
+    from quant import unpack_fp8_nz
+
+    rotated = golden_rope_tail(attention, v["rope_cos"], v["rope_sin"], inverse=True)
+    weights = unpack_fp8_nz(v["wo_a"])
+    groups = rotated.flatten(-2).unflatten(-1, (len(weights), -1)).unbind(1)
+    projected = [
+        golden_mxfp8_linear_grouped_sum(x, weight, scale, scale_alg=0)
+        for x, weight, scale in zip(groups, weights, v["wo_a_scale"], strict=True)
+    ]
+    return golden_gemm_bf16_via_mxfp8_to_bf16_sequential(
+        torch.cat(projected, dim=-1), unpack_fp8_nz(v["wo_b"]), v["wo_b_scale"], scale_alg=0,
+    )
+
+
+def _project_qkv(v, x):
+    """先反量化 Q-A 的两侧 MX 操作数，再在 FP32 中求乘积并舍入到 BF16。"""
+    from gemm import golden_gemm_bf16_via_mxfp8_to_bf16_sequential, golden_gemm_mxfp8_to_fp32_dequantized
+    from qkv_proj_rope import golden_rope_tail
+    from quant import _quantize_mxfp8_activation, encode_e8m0, unpack_fp8_nz, unpack_mx_b_scale
+    from rmsnorm import golden_rms_norm
+
+    payload, scales = _quantize_mxfp8_activation(x, scale_alg=0)
+    qa = golden_gemm_mxfp8_to_fp32_dequantized(
+        payload.flatten(-2), encode_e8m0(scales), unpack_fp8_nz(v["wq_a"]), unpack_mx_b_scale(v["wq_a_scale"]),
+    )
+    qr = golden_rms_norm(qa.bfloat16(), v["q_norm_weight"])
+    linear = golden_gemm_bf16_via_mxfp8_to_bf16_sequential
+    q = linear(qr, unpack_fp8_nz(v["wq_b"]), v["wq_b_scale"]).unflatten(-1, (64, 512))
+    kv = golden_rms_norm(linear(x, unpack_fp8_nz(v["wkv"]), v["wkv_scale"]), v["kv_norm_weight"])
+    cos, sin = v["rope_cos"], v["rope_sin"]
+    return golden_rope_tail(q, cos, sin), golden_rope_tail(kv, cos, sin), qr
+
+
+def _reference(v, active):
+    from functools import partial
+    from compressor import golden_c2a_compressor
+    from decode_indexer import golden_c2a_index, golden_index_key
+    from hc import golden_hc_mixes, golden_hc_collapse, golden_hc_head_norm, golden_hc_post
+    from qkv_proj_rope import golden_rope_tail
+    from quant import _publish_quantized_cache, pack_quantized_cache, unpack_quantized_cache
+    from quant import quantize_mxfp4_cache, quantize_mxfp8_cache
+
+    residual = golden_hc_post(
         v["prev_sublayer"], v["prev_residual"], v["prev_post_mix"], v["prev_residual_mix"]
     )
-    v["output"] = torch.empty_like(v["attention_hidden"])
-    v["num_tokens"] = active
-    native = v["window_cache"].shape[-1] == 528
-    if native:
-        logical = dict(v, **_unpack_native_for_cpu(v))
-        golden_c2a(logical, compressed_quantize=_native_compressed_quantize)
-        _use_native_caches(logical)
-        v.update(logical)
-    else:
-        golden_c2a(v)
-    v["attention_hidden"] = v.pop("output")
-    hidden = v["attention_hidden"]
-    pre = v["next_pre_mix"]
+    pre, post, mix = golden_hc_mixes(residual, v["hc_attn_fn"], v["hc_attn_scale"], v["hc_attn_base"])
+    x = golden_hc_head_norm(residual, v["pre_mix"], v["attn_norm_weight"])
+    q, kv, qr = _project_qkv(v, x)
+    state = v["state_cache"].flip(-2).flatten(-2)
+    latent, publish = golden_c2a_compressor(
+        x, v["query_start_loc"], v["position_ids"], v["token_to_req_indices"],
+        v["state_block_table"], state, v["compressor_wkv"], v["compressor_wgate"], v["compressor_norm_weight"],
+    )
+    v["state_cache"] = state.unflatten(-1, (2, 512)).flip(-2)
+    cos, sin = v["compressed_rope_cos"], v["compressed_rope_sin"]
+    slots = v["compressed_slots"].masked_fill(~publish, -1)
+    for name, fp4, value, rows, quantize in (
+        ("window_cache", False, kv, v["window_slots"], quantize_mxfp8_cache),
+        ("compressed_cache", True, golden_rope_tail(latent, cos, sin), slots, _native_compressed_quantize),
+    ):
+        fields = unpack_quantized_cache(v[name], fp4)
+        v[name] = pack_quantized_cache(*_publish_quantized_cache(*fields, value, rows, quantize))
+
+    key = golden_index_key(latent, v["index_wk"], v["index_norm_weight"], cos, sin)
+    index, scales = _index_fields(v["index_cache"])
+    quantize = partial(quantize_mxfp4_cache, group_size=32, scale_format="e8m0", round_to_even=True)
+    index, scales = _publish_quantized_cache(index, scales.view(torch.float8_e8m0fnu), key, slots, quantize)
+    v["topk_indices"] = golden_c2a_index(dict(v, x=x, num_tokens=active), qr, index, scales)
+    packed = torch.cat([index.flatten(1), scales.view(torch.uint8).flatten(1)], dim=1)
+    v["index_cache"] = packed.view_as(v["index_cache"])
+    output = _project_output(v, _attention(v, q))
+    hidden = golden_hc_post(output, residual, post, mix)
+    v["attention_hidden"] = hidden
     v["x_mixed"] = golden_hc_collapse(hidden, pre).bfloat16()
     v["ffn_input"] = golden_hc_head_norm(hidden, pre, v["ffn_norm_weight"])
     v["next_pre_mix"], v["post_mix"], v["residual_mix"] = golden_hc_mixes(
@@ -261,7 +369,7 @@ def _reference(v, active):
     )
 
 
-def prepare(directory, batch=16, history=131072, seed=41):
+def prepare(directory, batch=16, history=131072, seed=41, dspark=3):
     """生成完整物理页池、两步输入和独立的 CPU 参考；manifest 最后发布。"""
     if batch < 1 or history < 1024 or history % 2:
         raise ValueError("此长历史用例需要正的 batch 和至少 1024 的偶数历史长度")
@@ -269,11 +377,12 @@ def prepare(directory, batch=16, history=131072, seed=41):
     directory.mkdir(parents=True, exist_ok=True)
     for name in ("initial", "step1", "step2", "gold1", "gold2"):
         (directory / name).mkdir(exist_ok=True)
-    v, window_table = _inputs(batch, history, seed)
-    lengths = [[6] * batch, [1 + i % 6 for i in range(batch)]]
+    v, window_table = _inputs(batch, history, seed, dspark)
+    width = dspark + 1
+    lengths = [[width] * batch, [1 + i % width for i in range(batch)]]
     layouts = {}
     for i, qlens in enumerate(lengths, start=1):
-        _step(v, window_table, qlens, history + (i - 1) * 6, seed + i)
+        _step(v, window_table, qlens, history + (i - 1) * width, seed + i)
         if i == 1:
             for name, value in v.items():
                 if name not in DYNAMIC_INPUTS:
@@ -284,7 +393,7 @@ def prepare(directory, batch=16, history=131072, seed=41):
         _reference(v, sum(qlens))
         for name in (*OUTPUT_NAMES, *CACHE_NAMES, "topk_indices"):
             _write(directory / f"gold{i}", name, v[name])
-    manifest = dict(batch=batch, history=history, seed=seed, lengths=lengths, tensors=layouts)
+    manifest = dict(batch=batch, dspark=dspark, history=history, seed=seed, lengths=lengths, tensors=layouts)
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
@@ -510,6 +619,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--dspark", type=int, choices=(3, 5), default=3)
     parser.add_argument("--history", type=int, default=131072)
     parser.add_argument("--seed", type=int, default=41)
     parser.add_argument("--convert-from", type=Path, help="复用旧布局 fixture 的权重、输入和页表")
@@ -518,4 +628,4 @@ if __name__ == "__main__":
     if args.convert_from:
         convert_legacy_fixture(args.convert_from, args.directory)
     else:
-        prepare(args.directory, args.batch, args.history, args.seed)
+        prepare(args.directory, args.batch, args.history, args.seed, args.dspark)

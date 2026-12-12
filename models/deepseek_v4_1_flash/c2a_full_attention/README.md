@@ -11,7 +11,7 @@
 - 调用方预分配 `attention_hidden[T,4,5120]`、`ffn_input[T,5120]`、`x_mixed[T,5120]`、`next_pre_mix[T,4]`、`post_mix[T,4]` 和 `residual_mix[T,4,4]`。其中 `ffn_input` 是下一段 gate 可直接消费的 BF16 归一化输入，`x_mixed` 是归一化前的 BF16 合并结果。算子同时写入供 reuse 层使用的 `int32 topk_indices[T,512]`。
 - 滑窗 FP8 KV、压缩 FP4 KV、页内合并的 Indexer K/scale、Compressor state 四个缓冲由调用方持有，原地更新。外部传入页表、两组 RoPE、`window_slots`、`window_indices`、`compressed_slots`、压缩长度、位置、token 到请求的映射及 `query_start_loc`。物理槽须属于对应请求且在页池内。每次调用的打分调度信息由模型依据这些输入计算。
 - 全部 58 个 Tensor 的名、顺序、dtype、逻辑维度和需要的物理存储形状由编译产物 `c2a_abi.json` 给出。使用 PyPTO-lib 的 NZ 权重与 MX scale 打包函数，在连续的 NPU Tensor 内传递打包字节。四个 BF16 NZ 权重在提交时按编译器导出的物理形状解释。可写参数须拥有彼此独立、与输入不重叠的存储。
-- T 是本图的 token 容量。每个请求有 1～6 个有效 token，按请求紧凑排列。有效行的末尾取 `query_start_loc[-1]`；图内使用同址更新的设备 Tensor。尾部 padding 的两类写槽和窗口索引取 −1，压缩有效长度为 0，位置取 −1。业务输出按有效行消费。完整构造见[两步输入与 CPU 参考](c2a_torch_fixture.py)。
+- T 是本图的 token 容量。每个请求默认有 1～4 个有效 token，按请求紧凑排列。Dspark=5 时最多为 6 个。有效行的末尾取 `query_start_loc[-1]`。图内使用同址更新的设备 Tensor。尾部 padding 的两类写槽和窗口索引取 −1，压缩有效长度为 0，位置取 −1。业务输出按有效行消费。完整构造见[两步输入与 CPU 参考](c2a_torch_fixture.py)。
 
 ### DeepInfer 缓存布局
 
@@ -24,9 +24,11 @@
 
 ## 从仓库根目录复现
 
+默认使用 Dspark=3。B16 的第一步是每请求 1 个当前 token 和 3 个草稿 token，共 64 行。第二步每请求依次使用 1、2、3、4 行，共 40 行，复用第一步的缓存。要复现原来的 96 行与 52 行用例，在编译程序和生成测试数据时都传入 `--dspark 5`。
+
 编译环境需要 PyPTO、PTOAS 和相配的 Simpler A5 SDK。运行环境需要匹配的 `torch`、`torch_npu`、Simpler 及 PyPTO 的原生 `pypto._torch_npu` 模块，构建该可选模块使用 `PYPTO_BUILD_TORCH_NPU=ON`。此处直接把编译的 callable 提交给借用 PyTorch 设备上下文的 Simpler Worker。两侧可用各自 ABI 匹配的 Python 解释器。
 
-实测编译端为 PyPTO `91a15d499`、PTOAS 0.79；运行端为 CANN Toolkit 9.3.0、Torch 2.9.0、torch_npu 2.9.0.post9。使用了 PyPTO `97672fd27` 的原生 Torch 适配器、Simpler `6029dcf98` 的 Worker 接口和 `6fe66a7cd` 的 A5 HBG 运行库。编译端和运行端需使用兼容的 ChipCallable ABI。
+早期版本的编译端为 PyPTO `91a15d499`、PTOAS 0.79；运行端为 CANN Toolkit 9.3.0、Torch 2.9.0、torch_npu 2.9.0.post9。使用了 PyPTO `97672fd27` 的原生 Torch 适配器、Simpler `6029dcf98` 的 Worker 接口和 `6fe66a7cd` 的 A5 HBG 运行库。编译端和运行端需使用兼容的 ChipCallable ABI。
 
 激活编译环境后执行以下命令，产物与测试输入均写入所选的数据目录。
 
@@ -48,9 +50,9 @@ python -m c2a_full_attention.run_c2a_full_attention \
 
 ### 可选的 WV/O 权重预打包
 
-A5 单卡 32 个 AIC、64 个 AIV、96 个存储行时，可以在模型加载阶段重排 WV/O 权重，启用融合输出投影。第二个 decode 步仍可在同一容量内使用较少的有效行。其他容量（例如 B8 的 48 行）使用默认产物。
+在 32 个 AIC 和 64 个 AIV 的 A5 单卡上，可以在模型加载阶段重排 WV/O 权重，启用融合输出投影。预打包产物默认固定为 64 个存储行。编译时指定 `--dspark 5` 可生成 96 行产物。第二步可在同一容量内使用较少的有效行。其他容量（例如 B8 的 32 行）使用普通布局的动态产物。
 
-B16、Dspark=5 的预打包入口也使用分批分页打分。每个计算簇的 AIC 算出首块后立即交给 AIV，随后两条 AIV 轮流接收最多三个块，在归约当前批时写回上一批。索引仍使用四个 E8M0 的逐组 scale、按头 BF16 累加和原有的 Top512 并列顺序。
+两种容量的预打包入口均使用分批分页打分。每个计算簇的 AIC 算出首块后立即交给 AIV，随后两条 AIV 轮流接收最多三个块，在归约当前批时写回上一批。索引仍使用四个 E8M0 的逐组 scale、按头 BF16 累加和原有的 Top512 并列顺序。
 
 构建可选产物时设置 `DEEPGEMM_ASCEND_ROOT`，指向 DeepGEMM-Ascend 源码根目录，设备头使用经验证的版本 `fd5d22d85e`。默认构建和已编译产物的执行都不需要此环境变量。
 
@@ -111,7 +113,28 @@ with torch.npu.stream(stream), C2AFullAttention(root / "artifact", device) as op
 
 `op(**args)` 在普通 stream 上是异步 eager 调用。若之前运行过 eager，进入 capture 前调用 `op.prepare_capture()`，以退役 Simpler 持有的提交票据。图可重放期间保留算子实例和缓冲；先销毁图，再关闭实例。[完整验证与计时程序](run_c2a_full_attention.py)
 
-## 128K 首末 in-core 性能对照
+## B16、Dspark=3、128K 的 eager 实测
+
+第 2 层使用 DeepSeek-V4.1-Flash-1017 的 29 组权重。固定 seed 41 的合成激活、历史 KV、状态和物理页表，16 个请求各有 131072 个历史 token。第一步每请求处理 4 行。DeepInfer 使用原生双流，PyPTO 使用 Simpler 的热日历和预打包的 WV/O 权重。预打包在加载权重时完成。默认示例生成的是合成权重，不能用于逐项复现这组真实权重的数值。
+
+两侧均从前一层 MoE 后的 HC post 执行到本层 FFN 前的 Sinkhorn。门控放行前完成下发，计时保留跨流等待和核间空档。DeepInfer 取 profiler 中首尾 mHC 之间的 21 个设备核。PyPTO 取 L2 记录中 22 个任务的首个 AIC/AIV 开始和末个 AIC/AIV 结束。每段先排除 4 次预热和训练，随后连续取 5 次。表内为各段均值和每侧 10 次读数的均值，单位为 µs。
+
+| A 方案 | B 方案 | A5 卡 | A1 | B1 | B2 | A2 | A 均值 | B 均值 | B 耗时变化 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| DeepInfer `68f0edb` | 当前预打包 | 1 | 211.858 | 188.245 | 187.833 | 211.903 | 211.880 | 188.039 | −11.25% |
+| 旧分支 `d2137390` 普通布局 | 当前预打包 | 6 | 219.849 | 187.526 | 188.171 | 220.588 | 220.219 | 187.848 | −14.70% |
+
+旧分支只为 96 行提供预打包入口。因此第二行同时包含分块、融合和权重布局的变化。两次比较都使用 PyPTO `79e2fb55b` 编译，运行时固定为 Simpler `5a03caab6`。DeepInfer 还生成 MoE 量化输入，PyPTO 额外保留归一化前的折叠值和 FP32 残差。
+
+两边 FFN 输入的余弦相似度为 0.999926。64 行里有 53 行的 Top512 集合完全相同，8 行交集为 431～461 个，另外 3 行没有交集。合成历史为每个请求放入了 512 个内容相同的索引键。第 0、21 行只有 DeepInfer 选中了这 512 个键，第 60 行只有 PyPTO 选中。两者各自通过索引检查，不能据此认定两者逐行等价。
+
+### CPU 参考与舍入边界
+
+预打包和普通布局沿用相同的输出与缓存阈值。当前参考先反量化 Q-A 的输入与权重，再执行 FP32 矩阵乘并转为 BF16。FlashMLA 以 64 个键为一块，每个 AIV 按 32 个头判断是否达到重缩放阈值。动态路径沿用 128 键分块。
+
+先前的顺序累加参考在第二步第 7 行的 Q-A 第 1 列恰好落在 BF16 中点。实测设备 FP32 结果比中点低 8 个 FP32 ULP。归一化后一个 BF16 元素的差异使该行的 Top512 更换了 23 个索引，新旧设备版本均出现此现象。新参考在该位置与设备舍入为相同的 BF16，并在两步有效行上通过 6 个输出、Top512 和 4 份缓存校验。两种 FP32 累加顺序仍有末位差异。
+
+## Dspark=5 的 128K 历史结果
 
 B=16、Dspark=5 时有 96 个当前 token。该路径用 96 行分块执行 Q/KV 与输出投影；WV 在处理一块时预取后续权重并复用量化 scale。其它 token 容量沿用原分块。性能以 Simpler L2 的设备时间戳计算，起点是任一 AIC/AIV 上首个业务核开始，终点是所有业务核中的最后一次结束，包含中间的调度间隙。
 
@@ -167,7 +190,7 @@ B16 和 B8 分别通过连续两步的输出和缓存校验。另对两步真实
 
 在设备 0 上另行配对测量 128K，两框架均由设备通知放行。DeepInfer 四段中的两段均值为 258.25、259.23 µs，当前 PTO 为 269.90、272.19 µs，总均值分别为 258.74 和 271.04 µs。
 
-## 256K 历史数据（DeepInfer 布局）
+## Dspark=5 的 256K 历史数据（DeepInfer 布局）
 
 第 2 层，B=16、每请求 6 个当前 token、262144 个历史 token，使用官方 checkpoint 权重和合成历史缓存。连续两步分别有 96、52 个有效 token；eager 和 ACLGraph replay 均通过 CPU 参考，Top512 集合逐行一致。缓存未写区域及第二步应保留的旧行均逐字节一致。
 

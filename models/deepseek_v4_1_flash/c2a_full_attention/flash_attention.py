@@ -37,6 +37,6 @@ def fused_sparse_attention(
     rows: pl.Scalar[pl.INDEX],
 ):
     lse = pl.create_tensor([rows, 64], dtype=pl.FP32)
-    with pl.spmd(32, sync_start=True, name_hint="c2a_flash_mla"):
+    with pl.spmd(pl.system.available_cluster_count(), sync_start=True, name_hint="c2a_flash_mla"):
         _flash_attention(query, window, window_indices, compressed, selected_indices, sink,
                          cos, sin, output, scales, lse)

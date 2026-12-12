@@ -1816,6 +1816,8 @@ __aicore__ inline void score_pages(__gm__ int64_t* args, uint32_t active,
     };
     const gm_ptr<uint8_t, Major::K> q(dim / 2, reinterpret_cast<uintptr_t>(data<uint8_t>(args, 0)));
     const gm_ptr<uint8_t, Major::K> kv(dim / 2, reinterpret_cast<uintptr_t>(data<uint8_t>(args, 3)));
+    // 独立 C2A 使用单缓存，页内所有 FP4 行之后才是该页的 UE8M0。
+    const uint32_t sf_offset = key->shapes[3] == dim / 2 + dim / 32 ? kPageRows * (dim / 2) : 0;
     const gm_ptr<bfloat16_t, Major::K> weights(heads, reinterpret_cast<uintptr_t>(data<bfloat16_t>(args, 2)));
     const gm_ptr<bfloat16_t, Major::K> logits(output->strides[0], reinterpret_cast<uintptr_t>(data<bfloat16_t>(args, 9)));
     const auto block_output = kEmitBlockMax ? reinterpret_cast<__gm__ Tensor*>(args[10]) : nullptr;
@@ -1824,7 +1826,7 @@ __aicore__ inline void score_pages(__gm__ int64_t* args, uint32_t active,
         kEmitBlockMax ? reinterpret_cast<uintptr_t>(data<bfloat16_t>(args, 10)) : 0);
     mqa_logits_core_impl<true, heads, dim, split, mad_m, 2, 2, 4, 3, 3, kPageRows, false, kEmitBlockMax>(
         q, kv, reinterpret_cast<__gm__ int16_t*>(data<uint8_t>(args, 1)),
-        reinterpret_cast<__gm__ int16_t*>(data<uint8_t>(args, 4)),
+        reinterpret_cast<__gm__ int16_t*>(data<uint8_t>(args, 4) + sf_offset),
         weights, logits, block_scores, make_scheduler, core_id, subblock_id);
 }
 }

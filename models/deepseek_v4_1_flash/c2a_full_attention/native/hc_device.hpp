@@ -50,10 +50,12 @@ __simd_vf__ inline void vf_post_output(__ubuf__ bfloat16_t* y, __ubuf__ float* s
     }
 }
 
+template <uint32_t T>
 __aicore__ inline void post_output_tile(__gm__ float* residual,
                                        __gm__ float* post, __gm__ float* mix, __gm__ float* output,
                                        uint32_t block, uint32_t lane) {
-    constexpr uint32_t d = 5120, n = kFfnBandWidth, rows = kFfnRowsPerLane;
+    constexpr uint32_t d = 5120, n = kFfnBandWidth, rows = T / 2;
+    constexpr uint32_t kFfnTiles = rows / kFfnTileRows;
     constexpr auto load_policy = asc_load_l2_cache_mode::NORMAL_FIRST_VICTIM;
     constexpr auto store_policy = asc_store_l2_cache_mode::NORMAL_FIRST_VICTIM;
     auto* value = reinterpret_cast<__ubuf__ bfloat16_t*>(0);
@@ -92,10 +94,10 @@ __aicore__ inline void post_output_tile(__gm__ float* residual,
         }
         set_intra_block(PIPE_MTE3, lane, ffn_tile_ready_slot(tile));
         asc_copy_ub2gm_align(dst, buf, tile_rows * 4, n * 4, store_policy, uint64_t(d) * 4, n * 4);
-        if (tile == 0) {
+        if (tile + 2 < kFfnTiles) {
             set_flag(PIPE_MTE3, PIPE_MTE2, evt);
             wait_flag(PIPE_MTE3, PIPE_MTE2, evt);
-            load_residual(2);
+            load_residual(tile + 2);
         }
     }
     pipe_barrier(PIPE_ALL);

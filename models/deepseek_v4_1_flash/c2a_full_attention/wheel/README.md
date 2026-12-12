@@ -63,7 +63,7 @@ def decode(inputs):
 
 ## 运行两步校验示例
 
-先在编译环境生成 B8 的两步输入和 CPU 参考值。第一步每个请求有 128K 历史 token 和 6 个当前位置。
+先在编译环境生成 B8 的两步输入和 CPU 参考值。第一步每个请求有 128K 历史 token 和 4 个当前位置（Dspark=3）。
 
 ```bash
 PYTHONPATH="$MODEL:$REPO${PYTHONPATH:+:$PYTHONPATH}" \

@@ -10,7 +10,7 @@
 
 import pypto.language as pl
 
-from hc import D, HC_MULT
+from c2a_full_attention.hc_fp32 import D, HC_MULT
 from rmsnorm import _rms_norm_rows
 
 SCALE_GROUPS = D // 32

@@ -6,14 +6,15 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
-"""提前确定 96 行 C2A 解码的历史来源、压缩槽和环形状态写回范围。"""
+"""提前确定 C2A 解码的历史来源、压缩槽和环形状态写回范围。"""
 from pathlib import Path
 import pypto.language as pl
 
-from compressor import _pool_and_publish_row
+from c2a_full_attention.compressed_rows import _pool_and_publish_row
 from config import C2A_STORAGE_ROWS
 from lightning_indexer import LI_INCLUDES
 
+# 行计划按最大容量预留，与原生规划任务的 kCapacity 保持一致。
 CAPACITY = 96
 PLAN_ROWS = CAPACITY + 1
 TOKEN_BASE = 128

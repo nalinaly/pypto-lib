@@ -95,18 +95,6 @@ def _native_wv_o_hc(context: pl.Tensor, sf: pl.Tensor, wv: pl.Tensor, wv_sf: pl.
 
 
 @pl.jit.inline(auto_scope=False)
-def native_wv_o_hc(context: pl.Tensor, sf: pl.Tensor, wv: pl.Tensor, wv_sf: pl.Tensor, wo: pl.Tensor,
-                   wo_sf: pl.Tensor, residual: pl.Tensor, post: pl.Tensor, mix: pl.Tensor, output: pl.Out[pl.Tensor],
-                   function: pl.Tensor, partials: pl.Tensor):
-    """输入按行、头、量化组排列的 scale，输出本层完整 FP32 残差。"""
-    mid = pl.create_tensor([96, 8192], dtype=pl.FP8E4M3FN)
-    mid_sf = pl.create_tensor([128, 96], dtype=pl.INT16)
-    with pl.spmd(32, sync_start=True, name_hint="native_wv_o_hc"):
-        _native_wv_o_hc(context, sf, wv, wv_sf, wo, wo_sf, mid, mid_sf, residual, post, mix, output, function, partials)
-    return output
-
-
-@pl.jit.inline(auto_scope=False)
 def native_attention_tail(query: pl.Tensor, window_indices: pl.Tensor, window_cache: pl.Tensor, topk_indices: pl.Tensor,
     compressed_cache: pl.Tensor, attn_sink: pl.Tensor, rope_cos: pl.Tensor, rope_sin: pl.Tensor,
     wo_a: pl.Tensor, wo_a_scale: pl.Tensor, wo_b: pl.Tensor, wo_b_scale: pl.Tensor,
@@ -117,5 +105,8 @@ def native_attention_tail(query: pl.Tensor, window_indices: pl.Tensor, window_ca
     flash_scales = pl.create_tensor([capacity, LOCAL_H * (HEAD_DIM // 32)], dtype=pl.FP8E8M0)
     fused_sparse_attention_wvo(query, window_cache, window_indices, compressed_cache, topk_indices, attn_sink,
                                rope_cos, rope_sin, attn_payload, flash_scales, capacity)
-    native_wv_o_hc(attn_payload, flash_scales, wo_a, wo_a_scale, wo_b, wo_b_scale,
-                   x_hc, attn_post, attn_residual, attention_hidden, function, partials)
+    mid = pl.create_tensor([capacity, 8192], dtype=pl.FP8E4M3FN)
+    mid_sf = pl.create_tensor([128, capacity], dtype=pl.INT16)
+    with pl.spmd(32, sync_start=True, name_hint="native_wv_o_hc"):
+        _native_wv_o_hc(attn_payload, flash_scales, wo_a, wo_a_scale, wo_b, wo_b_scale, mid, mid_sf,
+                        x_hc, attn_post, attn_residual, attention_hidden, function, partials)

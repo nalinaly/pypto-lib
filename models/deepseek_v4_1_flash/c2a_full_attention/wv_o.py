@@ -9,7 +9,7 @@
 """96 行 C2A 的 WV/O 一体化 MIX 任务，两次投影之间保留原有 BF16 与 MXFP8 舍入。"""
 
 import pypto.language as pl
-from o_proj import (
+from c2a_full_attention.output_nz import (
     D,
     HC_MULT,
     O_LORA,

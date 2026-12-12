@@ -5,20 +5,21 @@ namespace deep_gemm::experimental {
 
 inline constexpr uint32_t kFfnStreams = 4;
 inline constexpr uint32_t kFfnBandWidth = 160;
-inline constexpr uint32_t kFfnRowsPerLane = 48;
 inline constexpr uint32_t kFfnTileRows = 16;
-inline constexpr uint32_t kFfnTiles = kFfnRowsPerLane / kFfnTileRows;
 inline constexpr uint32_t kFfnStreamsPerPair = 2;
 inline constexpr uint32_t kFfnStreamPairs = kFfnStreams / kFfnStreamsPerPair;
-// T96 的 WV/O 使用单次 epilogue。每条 AIV 用空闲的槽 10、12、14 分别公布三批行。
+// 两条 AIV 平分行，按 16 行一批使用槽 10、12，96 行时再使用槽 14。
 __aicore__ inline uint32_t ffn_tile_ready_slot(uint32_t tile) { return 10 + 2 * tile; }
 
 // 每个流片在 L1 中连续存放两条 AIV 各自的 16 行。相邻两片可合为一个 K320 操作数。
 inline constexpr l1_ptr<float, Major::K> kFfnBandL1(2 * kFfnTileRows, kFfnBandWidth, 0);
 
 // 每个簇负责 160 列。HF32 乘法按标准算子的半值远离零模式舍入。
+template <uint32_t T>
 __aicore__ inline void project_ffn_band(__gm__ float* function, __gm__ float* partials, uint32_t block) {
-    constexpr uint32_t T = 96, D = 5120, K = kFfnBandWidth, N = 24, M = 2 * kFfnTileRows;
+    constexpr uint32_t kFfnRowsPerLane = T / 2;
+    constexpr uint32_t kFfnTiles = kFfnRowsPerLane / kFfnTileRows;
+    constexpr uint32_t D = 5120, K = kFfnBandWidth, N = 24, M = 2 * kFfnTileRows;
     constexpr uint32_t pair_k = kFfnStreamsPerPair * K;
     constexpr uint32_t rhs_offset = kFfnBandL1.offset(kFfnTiles * kFfnStreams);
     constexpr l1_ptr<float, Major::K> rhs(32, K, rhs_offset);

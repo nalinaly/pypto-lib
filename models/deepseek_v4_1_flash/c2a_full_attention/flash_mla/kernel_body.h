@@ -978,8 +978,9 @@ __aicore__ __forceinline__ void Kernel<CONFIG>::sparse_attn_fwd_kernel_devfunc(c
     // 相邻查询通常共享同一请求的滑窗和压缩页。每簇处理连续行，余数均分给前面的簇。
     const uint32_t total_rows = IS_DECODE ? params.b : params.s_q;
     const uint32_t owner = logical_block / NUM_HEAD_SPLITS;
-    const uint32_t rows_per_owner = total_rows / NUM_QUERY_OWNERS;
-    const uint32_t extra_rows = total_rows % NUM_QUERY_OWNERS;
+    const uint32_t owners = static_cast<uint32_t>(params.num_sm) / NUM_HEAD_SPLITS;
+    const uint32_t rows_per_owner = total_rows / owners;
+    const uint32_t extra_rows = total_rows % owners;
     const uint32_t first_row = owner * rows_per_owner + min(owner, extra_rows);
     const uint32_t end_row = first_row + rows_per_owner + uint32_t(owner < extra_rows);
 

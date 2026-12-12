@@ -422,10 +422,11 @@ __aicore__ __forceinline__ void run_simpler_wv_o(const WvOProjArgs& launch, uint
                 if (step_idx == kNumOKBlocks - 1) {
                     if constexpr (kFinalToUB) {
                         // WV 的低地址 UB 已完成中间值发布，O 权重只占用 kORegionBase 以上区域。
-                        static_assert(kORegionBase >= (48 * 160 * sizeof(bfloat16_t)));
-                        constexpr ub_ptr<bfloat16_t> final_y(48, 160, 0);
-                        copy_l0c_to_ub(final_y, l0c_o_tile, 48, BLOCK_N_O, asc_dual_dst_mode::DUAL_DST_DISABLE, 0);
-                        copy_l0c_to_ub(final_y, l0c_o_tile.offset_nz_m(48), 48, BLOCK_N_O,
+                        constexpr uint32_t lane_rows = BLOCK_M / 2;
+                        static_assert(kORegionBase >= (lane_rows * 160 * sizeof(bfloat16_t)));
+                        constexpr ub_ptr<bfloat16_t> final_y(lane_rows, 160, 0);
+                        copy_l0c_to_ub(final_y, l0c_o_tile, lane_rows, BLOCK_N_O, asc_dual_dst_mode::DUAL_DST_DISABLE, 0);
+                        copy_l0c_to_ub(final_y, l0c_o_tile.offset_nz_m(lane_rows), lane_rows, BLOCK_N_O,
                                        asc_dual_dst_mode::DUAL_DST_DISABLE, 1);
                     } else {
                         auto dst = gm_y.index(m_idx, o_n_idx).ptr();

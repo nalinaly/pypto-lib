@@ -13,6 +13,12 @@ vision encoder.
 | Deferred performance work | Performance tuning for other token counts and prefill parallel configurations remains secondary to these targets; correctness and the shared fused output projection / HC-post implementation remain required. |
 | Compatibility requirements | Preserve correctness and interface contracts for already supported paths, including other token counts and DP/CP configurations. Update affected callers to use revised shared implementations. The optimized C++ routed FFN requires A5 device execution; simulation requests fail explicitly rather than selecting a different numerical implementation. |
 
+The [standalone A5 PyTorch operator](../../../models/deepseek_v4_1_flash/c2a_full_attention/README.md)
+runs layer 2 from the previous MoE residual update through the next FFN
+Sinkhorn. Its [wheel](../../../models/deepseek_v4_1_flash/c2a_full_attention/wheel/README.md)
+registers `torch.ops.pypto.dsv41_c2a_full_attention` for eager calls and
+ACLGraph replay with caller-owned caches.
+
 ## Text backbone
 
 | Component | Configuration |

@@ -527,6 +527,7 @@ def _rotate_quantize(
     raw: pl.Tile[[512], pl.BF16, pl.Mem.Vec],
     cosine: pl.Tile[[32], pl.FP32, pl.Mem.Vec],
     sine: pl.Tile[[32], pl.FP32, pl.Mem.Vec],
+    round_even: pl.constexpr = False,
 ):
     packed = pl.create_tile([256], dtype=pl.UINT8, target_memory=pl.Mem.Vec)
     factors = pl.create_tile([64], dtype=pl.UINT8, target_memory=pl.Mem.Vec)
@@ -570,26 +571,39 @@ def _rotate_quantize(
             stored_scale = pl.reg.convert(scale, dtype=pl.FP8E4M3FN, rounding="R", saturate=False)
             rounded_scale = pl.reg.convert(stored_scale, dtype=pl.FP32)
             _scale_written = pl.reg.store(scale_storage, chunk * 64, rounded_scale)
-            normalized = pl.reg.div(values, rounded_scale, full)
+            if round_even:
+                one = pl.reg.broadcast(1.0, lanes=64, dtype=pl.FP32)
+                normalized = pl.reg.mul(values, pl.reg.div(one, rounded_scale, full), full)
+            else:
+                normalized = pl.reg.div(values, rounded_scale, full)
             magnitude = pl.reg.abs(normalized, full)
             codes = pl.reg.broadcast(0, lanes=64, dtype=pl.INT32)
-            # Strict E2M1 midpoint comparisons (RoundEven=false).
+            # 独立算子按偶数舍入，主模型保留原来的严格中点比较。
             selected = pl.reg.compares(magnitude, 0.25, full, predicate="gt")
             code_one = pl.reg.broadcast(1, lanes=64, dtype=pl.INT32)
             codes = pl.reg.select(selected, code_one, codes)
-            selected = pl.reg.compares(magnitude, 0.75, full, predicate="gt")
+            if round_even:
+                selected = pl.reg.compares(magnitude, 0.75, full, predicate="ge")
+            else:
+                selected = pl.reg.compares(magnitude, 0.75, full, predicate="gt")
             code_two = pl.reg.broadcast(2, lanes=64, dtype=pl.INT32)
             codes = pl.reg.select(selected, code_two, codes)
             selected = pl.reg.compares(magnitude, 1.25, full, predicate="gt")
             code_three = pl.reg.broadcast(3, lanes=64, dtype=pl.INT32)
             codes = pl.reg.select(selected, code_three, codes)
-            selected = pl.reg.compares(magnitude, 1.75, full, predicate="gt")
+            if round_even:
+                selected = pl.reg.compares(magnitude, 1.75, full, predicate="ge")
+            else:
+                selected = pl.reg.compares(magnitude, 1.75, full, predicate="gt")
             code_four = pl.reg.broadcast(4, lanes=64, dtype=pl.INT32)
             codes = pl.reg.select(selected, code_four, codes)
             selected = pl.reg.compares(magnitude, 2.5, full, predicate="gt")
             code_five = pl.reg.broadcast(5, lanes=64, dtype=pl.INT32)
             codes = pl.reg.select(selected, code_five, codes)
-            selected = pl.reg.compares(magnitude, 3.5, full, predicate="gt")
+            if round_even:
+                selected = pl.reg.compares(magnitude, 3.5, full, predicate="ge")
+            else:
+                selected = pl.reg.compares(magnitude, 3.5, full, predicate="gt")
             code_six = pl.reg.broadcast(6, lanes=64, dtype=pl.INT32)
             codes = pl.reg.select(selected, code_six, codes)
             selected = pl.reg.compares(magnitude, 5.0, full, predicate="gt")
