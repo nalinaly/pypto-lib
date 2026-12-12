@@ -87,6 +87,9 @@ def qb_plain_columns(payload: pl.Tensor, packed_weight: pl.Tensor, a_scales: pl.
 
 
 def _make_program(finish_attention, prepacked_wvo, select_indices=_select_qli_attention, fast_rows=64):
+    # 64 行预打包路径中，8 簇各做两轮索引 Q 投影，主 Q 的早期投影可并行使用其余 24 簇。
+    index_q_workers = INDEX_H // 4 if prepacked_wvo and fast_rows == 64 else INDEX_H // 2
+
     @pl.jit
     def c2a_full_attention_program(
         prev_sublayer: pl.Tensor[[T_DYN, D], pl.BF16],
@@ -180,7 +183,7 @@ def _make_program(finish_attention, prepacked_wvo, select_indices=_select_qli_at
             index_ready = pl.system.task_invalid()
             _project_index_query_tiles(
                 qb, index_wq_b, qb_scale, index_wq_b_scale, rope_cos, rope_sin, index_q, index_sf,
-                num_tokens, index_ready, fast_rows, INDEX_H // 2, qb, False,
+                num_tokens, index_ready, fast_rows, index_q_workers, qb, False,
             )
             kv = pl.create_tensor([capacity, HEAD_DIM], dtype=pl.FP32)
             gate = pl.create_tensor([capacity, HEAD_DIM], dtype=pl.FP32)
